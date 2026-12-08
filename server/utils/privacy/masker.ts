@@ -5,7 +5,7 @@
 
 import { KIND, WEIGHT } from './kinds'
 import type { Span } from './kinds'
-import { DETECTORS } from './detectors'
+import { DETECTORS, notPerson } from './detectors'
 import type { Detector } from './detectors'
 import { charLength, phpTrim, rx, matchAll } from './pattern'
 
@@ -107,11 +107,22 @@ function collect(text: string, detectors: Detector[]): Span[] {
 function resolve(text: string, spans: Span[]): Span[] {
   const order = spans.map((s, i) => ({ s, i, len: charLength(text.slice(s.start, s.end)) }))
   order.sort((a, b) => b.s.weight - a.s.weight || b.len - a.len || a.s.start - b.s.start || a.i - b.i)
+  // Taken positions are marked in a map: a check and a mark cost the span length, not a scan of the kept spans.
+  const taken = new Uint8Array(text.length)
   const kept: Span[] = []
   for (const { s } of order) {
-    if (!kept.some(k => s.start < k.end && k.start < s.end)) kept.push(s)
+    let free = true
+    for (let p = s.start; p < s.end && free; p++) free = taken[p] === 0
+    if (!free) continue
+    taken.fill(1, s.start, s.end)
+    kept.push(s)
   }
   return kept.sort((a, b) => a.start - b.start)
+}
+
+/** Value for the table: trimmed, a line break or a tab inside becomes one space (it would break JSON around a tag). */
+function tableValue(raw: string): string {
+  return phpTrim(raw).replace(/[\t\n\v\f\r\x85\u180E\p{Z}]*[\r\n\t\v\f][\t\n\v\f\r\x85\u180E\p{Z}]*/gu, ' ')
 }
 
 const NAME_WORD = /^\p{L}{3,}$/u
@@ -120,20 +131,53 @@ function remember(text: string, spans: Span[], vault: Vault): void {
   for (const s of spans) {
     if (s.kind !== KIND.NAME) continue
     const word = text.slice(s.start, s.end)
-    if (NAME_WORD.test(word)) vault.learn(word, s.key)
+    if (NAME_WORD.test(word) && !notPerson(word)) vault.learn(word, s.key)
   }
 }
 
-/** Words already taken as a name or a surname in this request — where the rules did not recognise them. */
+const CAPITAL_NAME = /^\p{Lu}\p{Ll}+$/u
+const SURNAME_STEM = /^(\p{Lu}\p{Ll}+(?:ов|ев|ёв|ин|ын))(?:а|у|ым|ом|е|ой|ую|ых|ыми|ы)?$/u
+const ADJECTIVE_STEM = /^(\p{Lu}\p{Ll}+(?:ск|цк))(?:ий|ого|ому|им|ом|ая|ой|ую|ие|их|ими)$/u
+
+/**
+ * The stem of an accepted word and its case endings: "Абдрахманова" → "Абдрахманов" + (а|у|ой…),
+ * "Гульнара" → "Гульнар" + (а|ы|е|у|ой…), "Ким" → "Ким" + (|а|у|ом|е). A word that is not capitalised — as is.
+ */
+export function nameForms(word: string): [string, string] {
+  if (!CAPITAL_NAME.test(word)) return [word, '']
+  const surname = SURNAME_STEM.exec(word)
+  if (surname !== null) return [surname[1]!, '(?:а|у|ым|ом|е|ой|ую|ых|ыми|ы)?']
+  const adjective = ADJECTIVE_STEM.exec(word)
+  if (adjective !== null) return [adjective[1]!, '(?:ий|ого|ому|им|ом|ая|ой|ую|ие|их|ими)']
+  const stem = word.slice(0, -1)
+  const last = word.slice(-1)
+  if (last === 'а' || last === 'я') return [stem, '(?:а|я|ы|и|е|у|ю|ой|ей)']
+  if (last === 'й' || last === 'ь') return [stem, '(?:й|ь|я|ю|ем|ём|е|и)']
+  return [word, '(?:а|у|ом|ем|е|ы)?']
+}
+
+/**
+ * Words already taken as a name or a surname in this request — where the rules did not recognise them, in any
+ * case: the card gave "Абдрахманова", the employee asked "что у Абдрахмановой". Every form has a tag of its own:
+ * the value comes back in the case it stood in.
+ */
 function known(text: string, vault: Vault): Span[] {
   const names = vault.names()
   if (names.size === 0) return []
-  const words = [...names.keys()].sort((a, b) => charLength(b) - charLength(a) || (a < b ? -1 : a > b ? 1 : 0))
+  const seen = new Set<string>()
+  const alts: string[] = []
+  for (const word of names.keys()) {
+    const [stem, endings] = nameForms(word)
+    const alt = stem + endings
+    if (seen.has(alt)) continue
+    seen.add(alt)
+    alts.push(alt)
+  }
   const out: Span[] = []
-  for (let i = 0; i < words.length; i += 200) {
-    const re = rx(String.raw`(?<![\p{L}\p{N}\[_])(?:` + words.slice(i, i + 200).join('|') + String.raw`)(?![\p{L}\p{N}\]_])`)
+  for (let i = 0; i < alts.length; i += 200) {
+    const re = rx(String.raw`(?<![\p{L}\p{N}\[_])(?:` + alts.slice(i, i + 200).join('|') + String.raw`)(?![\p{L}\p{N}\]_])`)
     for (const m of matchAll(re, text)) {
-      out.push({ start: m.index, end: m.index + m[0].length, kind: KIND.NAME, weight: WEIGHT[KIND.NAME], key: names.get(m[0])! })
+      out.push({ start: m.index, end: m.index + m[0].length, kind: KIND.NAME, weight: WEIGHT[KIND.NAME], key: names.get(m[0]) ?? m[0].toLowerCase() })
     }
   }
   return out
@@ -176,7 +220,7 @@ export function mask(text: string, vault: Vault = new Vault(), detectors: Detect
   let out = ''
   let cursor = 0
   for (const s of spans) {
-    const tag = vault.tag(s.kind, s.key, phpTrim(text.slice(s.start, s.end)))
+    const tag = vault.tag(s.kind, s.key, tableValue(text.slice(s.start, s.end)))
     if (!seen.has(tag)) {
       seen.add(tag)
       stats[s.kind] = (stats[s.kind] ?? 0) + 1

@@ -12,7 +12,7 @@ import { rx, translate } from '../../server/utils/privacy/pattern'
 // `php tools/privacy-vectors.php --update`); the file is copied here byte for byte.
 // The hash below is the hash of the canonical file: a local edit of the copy turns this test red,
 // a new canonical file means updating the port until every case passes and then the hash.
-const VECTORS_SHA256 = 'a5c2d5f52a07ec3eebacbe06e3acb4df5e3d17763d14e125ca67cc26707e7b42'
+const VECTORS_SHA256 = '7e9f22c2711a6e5afa7d4d8be72637b5ec24780fc1a17e26be67869ff615d7c5'
 
 interface MaskCase { name: string, text: string, masked: string, map: Record<string, string>, stats: Record<string, number>, residual: Record<string, number> }
 interface UnmaskCase { name: string, text: string, map: Record<string, string>, json?: boolean, restored: string }
@@ -66,7 +66,9 @@ describe('privacy: shared vectors', () => {
 
 describe('privacy: what the vectors mean', () => {
   it('a hidden value never stays in the masked text', () => {
-    const leaks = vectors.mask.filter(c => Object.values(c.map).some(value => c.masked.includes(value))).map(c => c.name)
+    // A value that is itself a tag ("[ИМЯ_1]" typed in the source text) is not personal data.
+    const isTag = (value: string): boolean => /^\[\p{L}+_\d+\]$/u.test(value)
+    const leaks = vectors.mask.filter(c => Object.values(c.map).some(value => !isTag(value) && c.masked.includes(value))).map(c => c.name)
     expect(leaks).toEqual([])
   })
 
@@ -98,11 +100,16 @@ describe('privacy: what the vectors mean', () => {
     expect(shield.stats()).toEqual({ ИМЯ: 2, ТЕЛЕФОН: 1, EMAIL: 1 })
   })
 
-  it('messages are not mutated and non-string content is left alone', () => {
-    const messages = [{ role: 'user', content: 'Ольга' }, { role: 'user', content: [{ type: 'image_url' }] as unknown }]
+  it('messages are not mutated; text parts and tool-call arguments are masked, other parts are left alone', () => {
+    const parts = [{ type: 'image_url', image_url: { url: 'data:x' } }, { type: 'text', text: 'Клиент Ольга Смирнова' }]
+    const calls = [{ id: 'c1', type: 'function', function: { name: 'crm_find', arguments: '{"phone":"+375 29 123-45-67","name":"Смирнова"}' } }]
+    const messages = [{ role: 'user', content: 'Ольга' }, { role: 'user', content: parts as unknown }, { role: 'assistant', content: null, tool_calls: calls }]
     const sent = new Shield().mask(messages)
     expect(messages[0]!.content).toBe('Ольга')
-    expect(sent[2]!.content).toBe(messages[1]!.content)
+    expect(parts[1]!.text).toBe('Клиент Ольга Смирнова')
+    expect(sent[2]!.content).toEqual([parts[0], { type: 'text', text: 'Клиент [ИМЯ_1] [ИМЯ_2]' }])
+    expect((sent[3] as typeof messages[2]).tool_calls).toEqual([{ id: 'c1', type: 'function', function: { name: 'crm_find', arguments: '{"phone":"[ТЕЛЕФОН_1]","name":"[ИМЯ_2]"}' } }])
+    expect(calls[0]!.function.arguments).toContain('Смирнова')
   })
 
   it('a quote in a value keeps a JSON answer parseable', () => {
@@ -128,11 +135,26 @@ describe('privacy: what the vectors mean', () => {
 
 describe('privacy: pattern dialect and the setting', () => {
   it('translates the PCRE dialect: Unicode whitespace and scoped case-insensitivity', () => {
-    expect(translate(String.raw`a\s[\s,]`)).toBe(String.raw`a[\t\n\v\f\r\p{Z}][\t\n\v\f\r\p{Z},]`)
+    expect(translate(String.raw`a\s[\s,]`)).toBe('a[\\t\\n\\v\\f\\r\\x85\\u180E\\p{Z}][\\t\\n\\v\\f\\r\\x85\\u180E\\p{Z},]')
     expect(translate(String.raw`(?i:д\.|у[аб]\p{L}*)x`)).toBe(String.raw`(?:[дД]\.|[уУ][аАбБ]\p{L}*)x`)
     // NBSP separates digit groups as a plain space does (PHP `/u`), U+FEFF does not.
     expect(mask('Звоните +375\u00A029\u00A0123-45-67').text).toBe('Звоните [ТЕЛЕФОН_1]')
     expect(rx(String.raw`^\s$`).test('\uFEFF')).toBe(false)
+  })
+
+  // Hostile text must neither hang the event loop nor switch a detector off for the data next to it.
+  it.each([
+    ['dots after an e-mail', 'a@' + 'a.'.repeat(10000) + ' Клиент Иван Петров, ivan.petrov@example.com', ['ivan.petrov@example.com', 'Петров']],
+    ['a long number after a street', 'ул. Ленина ' + '1'.repeat(40) + '_ и ещё ул. Широкая, 46', ['Широкая, 46']],
+    ['a long row of digit groups', '1 '.repeat(20000) + 'x. Звоните 8 (029) 123-45-67 или +375 29 765-43-21.', ['123-45-67', '765-43-21']],
+    ['a solid run of letters', 'a'.repeat(60000) + ' Ольга Смирнова, olga@example.com', ['Смирнова', 'olga@example.com']],
+    ['rows of dashes', ('1 ' + '-'.repeat(2000) + 'x ').repeat(50) + 'тел. +375 29 123-45-67', ['123-45-67']],
+    ['many names', 'Иван Петров '.repeat(30000), ['Петров']]
+  ])('hostile text, %s: fast and nothing next to it leaks', (_name, text, secrets) => {
+    const started = Date.now()
+    const masked = mask(text).text
+    expect(secrets.filter(secret => masked.includes(secret))).toEqual([])
+    expect(Date.now() - started).toBeLessThan(5000)
   })
 
   it('PRIVACY_MASK is on unless explicitly switched off', () => {

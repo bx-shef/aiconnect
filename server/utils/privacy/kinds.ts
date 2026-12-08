@@ -44,6 +44,14 @@ export const PLACEHOLDER_WORD: Record<Kind, string> = {
 
 export const ALL_KINDS = Object.keys(WEIGHT) as Kind[]
 
+const KINDS_ALT = ALL_KINDS.join('|')
+/**
+ * A tag as a model may write it. Groups 1–2 — bracketed form (with an underscore in any case, without it
+ * upper case only: "[Документ 1]" in an answer is a plain footnote), 3–4 — bare form (only as issued:
+ * upper case, underscore).
+ */
+export const ANY_TAG_SOURCE = String.raw`\[\s*((?i:` + KINDS_ALT + String.raw`)(?=_)|(?:` + KINDS_ALT + String.raw`))[\s_]*(\d+)\s*\]|(?<![\p{L}\p{N}_])(` + KINDS_ALT + String.raw`)_(\d+)(?![\p{L}\p{N}_])`
+
 /** A found fragment: UTF-16 offsets, kind, weight and the key that makes equal values share a tag. */
 export interface Span {
   start: number

@@ -1,15 +1,12 @@
 // Puts the real values back instead of tags in a model answer.
-// Tolerant to how the model rewrote a tag: "[ИМЯ_1]", "[имя 1]", "[ИМЯ_1 ]", "ИМЯ_1".
+// Tolerant to how the model rewrote a tag: "[ИМЯ_1]", "[имя_1]", "[ИМЯ 1]", "[ИМЯ_1 ]", "ИМЯ_1".
 // A tag missing from the table (the model "hid" something itself) becomes a word — "(имя)".
 
-import { ALL_KINDS, PLACEHOLDER_WORD } from './kinds'
+import { ALL_KINDS, ANY_TAG_SOURCE, PLACEHOLDER_WORD } from './kinds'
 import type { Kind } from './kinds'
 import { phpTrim, rx } from './pattern'
 
-const KINDS = ALL_KINDS.join('|')
-/** Groups 1–2 — bracketed form, 3–4 — bare form. */
-const TAG_SOURCE = String.raw`\[\s*(` + KINDS + String.raw`)[\s_]*(\d+)\s*\]|(?<![\p{L}\p{N}_])(` + KINDS + String.raw`)_(\d+)(?![\p{L}\p{N}_])`
-const TAG = rx(TAG_SOURCE, 'gi')
+const TAG = rx(ANY_TAG_SOURCE, 'g')
 
 /** JSON string body of a value, as PHP json_encode(JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES). */
 function jsonBody(value: string): string {
@@ -21,9 +18,11 @@ function jsonBody(value: string): string {
  */
 export function unmaskText(text: string, map: Record<string, string>, json = false): string {
   if (text === '' || (!text.includes('_') && !text.includes('['))) return text
-  return text.replace(TAG, (_all, k1: string | undefined, n1: string | undefined, k2: string | undefined, n2: string | undefined) => {
+  return text.replace(TAG, (all: string, k1: string | undefined, n1: string | undefined, k2: string | undefined, n2: string | undefined) => {
     const kind = (k1 ?? k2 ?? '').toUpperCase() as Kind
     const tag = `[${kind}_${parseInt(n1 ?? n2 ?? '0', 10)}]`
+    // Bare form — only a tag from the table: "email_2" in an answer may be a column name.
+    if (k1 === undefined && !Object.hasOwn(map, tag)) return all
     const value = Object.hasOwn(map, tag) ? map[tag]! : (PLACEHOLDER_WORD[kind] ?? '')
     return json ? jsonBody(value) : value
   })

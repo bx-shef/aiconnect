@@ -17,6 +17,30 @@ export interface ChatMessage {
 
 const rtrim = (value: string): string => value.replace(/[ \t\n\r\0\v]+$/, '')
 
+/**
+ * Texts of one message: string content, text parts of a content array ({ type: 'text', text }) and
+ * tool-call arguments (tool_calls[].function.arguments, a JSON string). Returns a copy when something changed.
+ */
+function texts<T extends ChatMessage>(message: T, fn: (text: string) => string): T {
+  const out: ChatMessage = { ...message }
+  if (typeof message.content === 'string' && message.content !== '') {
+    out.content = fn(message.content)
+  } else if (Array.isArray(message.content)) {
+    out.content = message.content.map((part: unknown) => {
+      const p = part as { text?: unknown } | null
+      return p !== null && typeof p === 'object' && typeof p.text === 'string' && p.text !== '' ? { ...p, text: fn(p.text) } : part
+    })
+  }
+  if (Array.isArray(message.tool_calls)) {
+    out.tool_calls = message.tool_calls.map((call: unknown) => {
+      const c = call as { function?: { arguments?: unknown } } | null
+      const args = c?.function?.arguments
+      return typeof args === 'string' && args !== '' ? { ...c, function: { ...c!.function, arguments: fn(args) } } : call
+    })
+  }
+  return out as T
+}
+
 export class Shield {
   private readonly vault = new Vault()
   private readonly left: Record<string, number> = {}
@@ -28,14 +52,16 @@ export class Shield {
   mask<T extends ChatMessage>(messages: T[]): T[] {
     // Names of the whole request first: a surname from a later message is hidden in an earlier one too.
     for (const message of messages) {
-      if (typeof message.content === 'string') learn(message.content, this.vault)
+      texts(message, (text) => {
+        learn(text, this.vault)
+        return text
+      })
     }
-    const out = messages.map((message) => {
-      if (typeof message.content !== 'string' || message.content === '') return message
-      const result = mask(message.content, this.vault)
+    const out = messages.map(message => texts(message, (text) => {
+      const result = mask(text, this.vault)
       for (const [kind, count] of Object.entries(result.residual)) this.left[kind] = (this.left[kind] ?? 0) + count
-      return { ...message, content: result.text }
-    })
+      return result.text
+    }))
     if (this.vault.isEmpty()) return out
     const system = out.findIndex(m => m.role === 'system' && typeof m.content === 'string')
     if (system === -1) return [{ role: 'system', content: NOTE } as T, ...out]
