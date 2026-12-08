@@ -12,7 +12,7 @@ export type Detector = (text: string) => Span[]
 
 const lower = (value: string): string => value.toLowerCase()
 const digits = (value: string): string => value.replace(/\D/g, '')
-const noSpace = (value: string): string => value.replace(/[ \t\n\v\f\r]/g, '')
+const noSpace = (value: string): string => value.replace(/[\t\n\v\f\r\p{Z}]/gu, '')
 
 function span(start: number, value: string, kind: Kind, key: string, weight: number = WEIGHT[kind]): Span {
   return { start, end: start + value.length, kind, weight, key }
@@ -81,7 +81,7 @@ const PHONE_RUN = rx(String.raw`(?<![\p{L}\p{N}\[_.])\+?\(?\d+(?:(?:\)?[\s\-]+\(
 /** Mobile operators and Minsk: seven more digits must follow. */
 const BY_CODES = ['25', '29', '33', '44', '17']
 const BEFORE_STOP = rx(String.raw`(?:арт\p{L}*\.?|модел\p{L}*|код\p{L}*|заказ\p{L}*|накладн\p{L}*|счёт\p{L}*|счет\p{L}*|позици\p{L}*|№)(?:\s+номер)?\s*[:№#]?\s*$`, 'i')
-const AFTER_STOP = rx(String.raw`^\s*(?:руб|byn|br\b|р\.|usd|eur|\$|€|долл|евро|шт|кг|мм|см|%)`, 'i')
+const AFTER_STOP = rx(String.raw`^\s*(?:руб|byn|br(?![\p{L}\p{N}_])|р\.|usd|eur|\$|€|долл|евро|шт|кг|мм|см|%)`, 'i')
 
 /** Key "375291234567": "+375 29 123-45-67" and "80291234567" are one number. */
 export function phoneKey(run: string): string {
@@ -225,6 +225,9 @@ const PATRONYMIC_RE = rx(BOUND + PATRONYMIC + WORD_END)
 const SURNAME_WORD = rx(String.raw`(?i:фамили[яиюей]\p{L}*)[\s:,—\-]+(\p{Lu}\p{Ll}+)`)
 const CARD_FIELD = rx(BOUND + String.raw`(?i:имя|отчество|фамилия|фио|ф\.и\.о\.)\s*[:—\-]\s*((?:\p{Lu}\p{Ll}+\s+){0,2}\p{Lu}\p{Ll}+)`)
 const CAPITAL_WORD = rx(String.raw`\p{Lu}\p{Ll}+`)
+const DATA_FIELD = rx(String.raw`"(?i:last_?name|second_?name|first_?name|full_?name|user_?name|responsible_?name|fio)"\s*:\s*"((?:\p{Lu}\p{Ll}+[\s\-]+){0,2}\p{Lu}\p{Ll}+)"`)
+const NAME_BEFORE_SIBLING = rx(String.raw`"(?i:name)"\s*:\s*"(\p{Lu}\p{Ll}+)"(?=[^{}]{0,300}"(?i:last_?name|second_?name)")`)
+const NAME_AFTER_SIBLING = rx(String.raw`"(?i:last_?name|second_?name)"[^{}]{0,300}?"(?i:name)"\s*:\s*"(\p{Lu}\p{Ll}+)"`)
 const SURNAME_AFTER_NAME = rx(String.raw`^\s+(` + SURNAME + ')' + WORD_END, 'd')
 const SURNAME_BEFORE_NAME = rx(BOUND + '(' + SURNAME + String.raw`)\s+$`, 'd')
 
@@ -264,6 +267,19 @@ export const detectName: Detector = (text) => {
     const start = m.indices![1]![0]
     for (const word of matchAll(CAPITAL_WORD, m[1]!)) {
       out.push(span(start + word.index, word[0], KIND.NAME, lower(base(word[0]) ?? word[0]), w))
+    }
+  }
+  // Data fields: "LAST_NAME":"Абдрахманова", "lastName": "Петров", "fullName":"Анна Ким" — up to three capitalised words.
+  for (const m of matchAll(DATA_FIELD, text)) {
+    const start = m.indices![1]![0]
+    for (const word of matchAll(CAPITAL_WORD, m[1]!)) {
+      out.push(span(start + word.index, word[0], KIND.NAME, lower(base(word[0]) ?? word[0]), w))
+    }
+  }
+  // "NAME" next to a surname or patronymic field of the same record is a name even when it is not in the dictionary.
+  for (const re of [NAME_BEFORE_SIBLING, NAME_AFTER_SIBLING]) {
+    for (const m of matchAll(re, text)) {
+      out.push(span(m.indices![1]![0], m[1]!, KIND.NAME, lower(base(m[1]!) ?? m[1]!), w))
     }
   }
   // A surname next to an accepted name.

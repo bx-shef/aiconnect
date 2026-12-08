@@ -12,7 +12,7 @@ import { rx, translate } from '../../server/utils/privacy/pattern'
 // `php tools/privacy-vectors.php --update`); the file is copied here byte for byte.
 // The hash below is the hash of the canonical file: a local edit of the copy turns this test red,
 // a new canonical file means updating the port until every case passes and then the hash.
-const VECTORS_SHA256 = '5997107e7682795434fe9fa303b0782fff42d2a1031076d28bd6d3f238e067ea'
+const VECTORS_SHA256 = 'a5c2d5f52a07ec3eebacbe06e3acb4df5e3d17763d14e125ca67cc26707e7b42'
 
 interface MaskCase { name: string, text: string, masked: string, map: Record<string, string>, stats: Record<string, number>, residual: Record<string, number> }
 interface UnmaskCase { name: string, text: string, map: Record<string, string>, json?: boolean, restored: string }

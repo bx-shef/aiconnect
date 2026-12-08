@@ -2,7 +2,7 @@
 // the tags is added to the system message, the answer comes back with the real values.
 // One Shield — one request: the tag table lives in it and is never stored or logged.
 
-import { mask, Vault } from './masker'
+import { learn, mask, Vault } from './masker'
 import { StreamUnmasker, unmaskAnswer } from './unmasker'
 
 /** What the model is told about the tags. Added only when something was hidden. Same text in PHP and Go. */
@@ -26,6 +26,10 @@ export class Shield {
    * @throws MaskError — then the request must not be sent
    */
   mask<T extends ChatMessage>(messages: T[]): T[] {
+    // Names of the whole request first: a surname from a later message is hidden in an earlier one too.
+    for (const message of messages) {
+      if (typeof message.content === 'string') learn(message.content, this.vault)
+    }
     const out = messages.map((message) => {
       if (typeof message.content !== 'string' || message.content === '') return message
       const result = mask(message.content, this.vault)

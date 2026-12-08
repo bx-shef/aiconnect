@@ -3,10 +3,11 @@
 // One value — one tag. The real values stay in the vault on our server.
 // This lowers the risk, it is not a guarantee: see the `limits` section of the shared vectors.
 
+import { KIND, WEIGHT } from './kinds'
 import type { Span } from './kinds'
 import { DETECTORS } from './detectors'
 import type { Detector } from './detectors'
-import { charLength, phpTrim } from './pattern'
+import { charLength, phpTrim, rx, matchAll } from './pattern'
 
 /** The text could not be processed: it must not be sent to a provider as is. */
 export class MaskError extends Error {
@@ -24,6 +25,20 @@ export class Vault {
   private readonly tags = new Map<string, string>()
   private readonly values = new Map<string, string>()
   private readonly counter = new Map<string, number>()
+  private readonly known = new Map<string, string>()
+
+  /**
+   * Remembers a word taken as a name or a surname: from now on it is hidden where it stands alone too
+   * (a "LAST_NAME" data field, "Смирнова просила перезвонить").
+   */
+  learn(word: string, key: string): void {
+    if (!this.known.has(word)) this.known.set(word, key)
+  }
+
+  /** word → key */
+  names(): Map<string, string> {
+    return this.known
+  }
 
   tag(kind: string, key: string, value: string): string {
     const id = kind + '|' + key
@@ -99,6 +114,42 @@ function resolve(text: string, spans: Span[]): Span[] {
   return kept.sort((a, b) => a.start - b.start)
 }
 
+const NAME_WORD = /^\p{L}{3,}$/u
+
+function remember(text: string, spans: Span[], vault: Vault): void {
+  for (const s of spans) {
+    if (s.kind !== KIND.NAME) continue
+    const word = text.slice(s.start, s.end)
+    if (NAME_WORD.test(word)) vault.learn(word, s.key)
+  }
+}
+
+/** Words already taken as a name or a surname in this request — where the rules did not recognise them. */
+function known(text: string, vault: Vault): Span[] {
+  const names = vault.names()
+  if (names.size === 0) return []
+  const words = [...names.keys()].sort((a, b) => charLength(b) - charLength(a) || (a < b ? -1 : a > b ? 1 : 0))
+  const out: Span[] = []
+  for (let i = 0; i < words.length; i += 200) {
+    const re = rx(String.raw`(?<![\p{L}\p{N}\[_])(?:` + words.slice(i, i + 200).join('|') + String.raw`)(?![\p{L}\p{N}\]_])`)
+    for (const m of matchAll(re, text)) {
+      out.push({ start: m.index, end: m.index + m[0].length, kind: KIND.NAME, weight: WEIGHT[KIND.NAME], key: names.get(m[0])! })
+    }
+  }
+  return out
+}
+
+/**
+ * Remembers the names of a text in the vault without masking it. Shield calls it for every message before
+ * masking: a surname from a later message is hidden in an earlier one where it stands alone.
+ * @throws MaskError when the text is not well-formed Unicode
+ */
+export function learn(text: string, vault: Vault, detectors: Detector[] = DETECTORS): void {
+  if (text === '') return
+  if (!isWellFormed(text)) throw new MaskError('text is not well-formed Unicode')
+  remember(text, resolve(text, collect(text, detectors)), vault)
+}
+
 const TAG = /\[\p{Lu}+_\d+\]/gu
 
 function residual(masked: string, detectors: Detector[]): Record<string, number> {
@@ -115,7 +166,11 @@ function residual(masked: string, detectors: Detector[]): Record<string, number>
 export function mask(text: string, vault: Vault = new Vault(), detectors: Detector[] = DETECTORS): MaskResult {
   if (text === '') return { text: '', map: vault.map(), stats: {}, residual: {} }
   if (!isWellFormed(text)) throw new MaskError('text is not well-formed Unicode')
-  const spans = resolve(text, collect(text, detectors))
+  const found = collect(text, detectors)
+  let spans = resolve(text, found)
+  remember(text, spans, vault)
+  const extra = known(text, vault)
+  if (extra.length > 0) spans = resolve(text, [...found, ...extra])
   const stats: Record<string, number> = {}
   const seen = new Set<string>()
   let out = ''
