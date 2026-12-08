@@ -1,0 +1,69 @@
+// Hides personal data in a whole model request: every message goes through one vault, a note about
+// the tags is added to the system message, the answer comes back with the real values.
+// One Shield — one request: the tag table lives in it and is never stored or logged.
+
+import { mask, Vault } from './masker'
+import { StreamUnmasker, unmaskAnswer } from './unmasker'
+
+/** What the model is told about the tags. Added only when something was hidden. Same text in PHP and Go. */
+export const NOTE = 'Личные данные в тексте заменены метками вида [ИМЯ_1], [ТЕЛЕФОН_1], [АДРЕС_1], [EMAIL_1]. '
+  + 'Где в ответе нужно такое значение — ставь метку как есть: не меняй её, не склоняй и не угадывай, что за ней.'
+
+export interface ChatMessage {
+  role: string
+  content?: unknown
+  [key: string]: unknown
+}
+
+const rtrim = (value: string): string => value.replace(/[ \t\n\r\0\v]+$/, '')
+
+export class Shield {
+  private readonly vault = new Vault()
+  private readonly left: Record<string, number> = {}
+
+  /**
+   * Hides the string content of every message, whatever the role.
+   * @throws MaskError — then the request must not be sent
+   */
+  mask<T extends ChatMessage>(messages: T[]): T[] {
+    const out = messages.map((message) => {
+      if (typeof message.content !== 'string' || message.content === '') return message
+      const result = mask(message.content, this.vault)
+      for (const [kind, count] of Object.entries(result.residual)) this.left[kind] = (this.left[kind] ?? 0) + count
+      return { ...message, content: result.text }
+    })
+    if (this.vault.isEmpty()) return out
+    const system = out.findIndex(m => m.role === 'system' && typeof m.content === 'string')
+    if (system === -1) return [{ role: 'system', content: NOTE } as T, ...out]
+    out[system] = { ...out[system]!, content: rtrim(out[system]!.content as string) + '\n\n' + NOTE }
+    return out
+  }
+
+  /** The model answer with the real values; JSON stays parseable. Nothing hidden — the text as is. */
+  restore(answer: string): string {
+    return this.vault.isEmpty() ? answer : unmaskAnswer(answer, this.vault.map())
+  }
+
+  /** Unmasker for a streamed answer; null — nothing was hidden, chunks go as they are. */
+  stream(): StreamUnmasker | null {
+    return this.vault.isEmpty() ? null : new StreamUnmasker(this.vault.map())
+  }
+
+  /** How many values of each kind are hidden (numbers only — safe to log). */
+  stats(): Record<string, number> {
+    return this.vault.stats()
+  }
+
+  /** What the rules still found after the replacement. */
+  residual(): Record<string, number> {
+    return { ...this.left }
+  }
+}
+
+/**
+ * Setting PRIVACY_MASK: on unless it is explicitly "0", "false", "off" or "no".
+ * An empty or unknown value means on — a typo must not open the data.
+ */
+export function privacyEnabled(value: string | undefined | null): boolean {
+  return !['0', 'false', 'off', 'no', 'n'].includes((value ?? '').trim().toLowerCase())
+}
