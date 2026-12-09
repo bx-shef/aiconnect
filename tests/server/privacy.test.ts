@@ -406,6 +406,15 @@ describe('privacy: pattern dialect and the setting', () => {
     expect([vault.formsOf('кима'), vault.formsOf('Гульна'), vault.formsOf('Гульнарище'), vault.formsOf('Петрова')]).toEqual([[], [], [], []])
   })
 
+  it('the surname index of the vault learns the surnames a person gains when the tags are merged', () => {
+    const vault = new Vault()
+    const tag = vault.person('смирнова', 'Смирнова', true, ['смирнова'])
+    expect(vault.person('ольга смирнова ринатовна', 'Ольга Смирнова Ринатовна', true, ['смирнова', 'ринатовна'])).toBe(tag)
+    // Found by the patronymic that came only with the merge.
+    expect(vault.person('ринатовна', 'Ринатовна', true, ['ринатовна'])).toBe(tag)
+    expect(vault.person('петрова', 'Петрова', true, ['петрова'])).not.toBe(tag)
+  })
+
   it('one compiled pattern serves every call and every scan starts from the beginning', () => {
     const re = rx(String.raw`\d+`)
     expect(matchAll(re, 'a 1 b 22').map(m => [m.index, m[0]])).toEqual([[2, '1'], [6, '22']])
