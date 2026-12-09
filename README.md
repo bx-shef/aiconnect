@@ -1,6 +1,6 @@
 # aiconnect
 
-> Last reviewed: 2026-11-01
+> Last reviewed: 2026-12-09
 
 **Шпион протокола BitrixGPT** для облачного Битрикс24 (`shef.aiconnect`): регистрирует сторонний
 AI-движок (`ai.engine.register`) и показывает администратору, что BitrixGPT присылает движку в
@@ -29,7 +29,7 @@ pnpm build && node .output/server/index.mjs
 
 Node.js 22+, pnpm 10 (версия — в `packageManager`). Публичный https-адрес для сервера.
 Облачный Битрикс24 (в коробке `ai.engine.register` недоступен). Права приложения в портале:
-`ai_admin`, `user_brief`; для тестовых звонков — `telephony`, `crm`. Коробку-стенд шпиона и свои
+`ai_admin`, `user_brief`; вебхуку для тестовых звонков (`scripts/spy-call.mjs`) — `telephony`, `crm`. Коробку-стенд шпиона и свои
 локальные приложения на тестовых облачных порталах (`B24_SPY_APPS`) — `docs/DEPLOY.md` §4.
 
 ## Команды
