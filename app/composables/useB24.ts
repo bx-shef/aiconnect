@@ -7,14 +7,7 @@
 
 import { initializeB24Frame, type B24Frame } from '@bxshefby/b24jssdk'
 import { sdkRestrictionParams } from '~/config/b24'
-
-/** Ошибка REST-вызова с кодом метода — чтобы в интерфейсе было видно, ЧТО не получилось. */
-export class B24CallError extends Error {
-  constructor(readonly method: string, readonly messages: string[]) {
-    super(`${method}: ${messages.join('; ') || 'неизвестная ошибка'}`)
-    this.name = 'B24CallError'
-  }
-}
+import { unwrapCallResult } from '~/utils/b24Call'
 
 let frame: B24Frame | undefined
 let inFlight: Promise<B24Frame | undefined> | undefined
@@ -53,11 +46,9 @@ export function useB24() {
     return frame
   }
 
-  /** Один вызов REST v2: результат или {@link B24CallError}. */
+  /** Один вызов REST v2: результат или B24CallError (app/utils/b24Call.ts). */
   async function call<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-    const res = await getOrThrow().actions.v2.call.make({ method, params })
-    if (!res.isSuccess) throw new B24CallError(method, res.getErrorMessages())
-    return res.getData()?.result as T
+    return unwrapCallResult<T>(method, await getOrThrow().actions.v2.call.make({ method, params }))
   }
 
   return { ready, init, get, getOrThrow, call }
