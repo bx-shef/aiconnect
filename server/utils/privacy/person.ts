@@ -150,11 +150,6 @@ export function caseOf(word: string): number {
   }
 }
 
-/** Whether a tag is a woman's: by the tag word in the table. */
-export function isFemaleLabel(tag: string): boolean {
-  return lower(tag).startsWith('пользовательниц')
-}
-
 /**
  * Gender by the words of a name as they stand in the text: a dictionary name, then a patronymic, then a surname.
  * Not clear — male.

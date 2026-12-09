@@ -301,6 +301,20 @@ describe('privacy: what the vectors mean', () => {
       ]).toEqual([true, true, true, true, true, true])
     })
 
+    it('a byte order mark stays in decoded text, as in the canon; base64 split by \\f or \\v is not base64 (PHP strict)', () => {
+      const bom = Buffer.from([0xEF, 0xBB, 0xBF])
+      const withBom = Buffer.concat([bom, Buffer.from(secret)])
+      const fileData: string = one({ type: 'file', file: { file_data: withBom.toString('base64') } }).file.file_data
+      const dataUrl: string = one({ type: 'file', file: { file_data: 'data:text/plain;base64,' + withBom.toString('base64') } }).file.file_data
+      const encoded: string = one({ type: 'image_url', image_url: { url: 'data:text/plain,%EF%BB%BF' + encodeURIComponent(secret) } }).image_url.url
+      expect([Buffer.from(fileData, 'base64').toString('utf8'), Buffer.from(dataUrl.slice('data:text/plain;base64,'.length), 'base64').toString('utf8'),
+        decodeURIComponent(encoded.slice('data:text/plain,'.length))]).toEqual(Array(3).fill('\uFEFF' + hidden))
+      const b = b64(secret)
+      const split = (sep: string): string => b.slice(0, 8) + sep + b.slice(8)
+      expect([refused({ type: 'file', file: { file_data: 'data:text/plain;base64,' + split('\f') } }), refused({ type: 'file', file: { file_data: split('\v') } }),
+        refused({ type: 'file', file: { file_data: 'data:text/plain;base64,' + split(' \t\r\n') } })]).toEqual([true, true, false])
+    })
+
     it('SVG is a picture made of text: decoded, masked, put back (base64 and %-record)', () => {
       const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>' + secret + '</text></svg>'
       const svg64: string = one({ type: 'image_url', image_url: { url: 'data:image/svg+xml;base64,' + b64(svg) } }).image_url.url
@@ -353,6 +367,10 @@ describe('privacy: what the vectors mean', () => {
       const phoneId = new Shield().mask<any>([{ role: 'assistant', content: null, tool_calls: [{ id: '8-029-123-45-67', type: 'function', function: { name: 'f', arguments: '{}' } }] },
         { role: 'tool', tool_call_id: '8-029-123-45-67', content: 'ок' }]).filter(m => m.role !== 'system')
       expect([/^n[a-p]{12}$/.test(phoneId[0].tool_calls[0].id), phoneId[1].tool_call_id === phoneId[0].tool_calls[0].id]).toEqual([true, true])
+      // The boundary: six digits stay, seven are replaced.
+      const ids = new Shield().mask([{ role: 'tool', tool_call_id: 'call_123456', content: 'ок' }, { role: 'tool', tool_call_id: 'call_1234567', content: 'ок' }])
+        .map(m => m.tool_call_id as string)
+      expect([ids[0], /^call_n[a-p]{12}$/.test(ids[1]!)]).toEqual(['call_123456', true])
       // A key of its own per request: another request gives another replacement.
       const id = (): string => (new Shield().mask([{ role: 'tool', tool_call_id: 'call_80291234567', content: 'ок' }])[0]!.tool_call_id as string)
       expect(id()).not.toBe(id())

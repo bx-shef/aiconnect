@@ -217,14 +217,16 @@ function magic(bytes: Uint8Array): boolean {
 const DATA_URL = /^data:([^,;]*)((?:;[^,]*)?),([\s\S]*)$/i
 const HTTP_URL = /^(https?:\/\/)(?:([^/?#]*)@)?([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#([\s\S]*))?$/i
 const PHP_TRIM = /^[ \t\n\r\0\v]+|[ \t\n\r\0\v]+$/g
-const UTF8 = new TextDecoder('utf-8', { fatal: true })
+// ignoreBOM: a byte order mark stays in the text, as in the canon (PHP does not strip it).
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+const UTF8_LOOSE = new TextDecoder('utf-8', { ignoreBOM: true })
 
 /** Bytes as text; invalid UTF-8 — `valid: false`, bad sequences as "?" (mb_scrub of the canon). */
 function utf8(bytes: Uint8Array): { text: string, valid: boolean } {
   try {
     return { text: UTF8.decode(bytes), valid: true }
   } catch {
-    return { text: new TextDecoder('utf-8').decode(bytes).replace(/\uFFFD/g, '?'), valid: false }
+    return { text: UTF8_LOOSE.decode(bytes).replace(/\uFFFD/g, '?'), valid: false }
   }
 }
 
@@ -257,9 +259,9 @@ function rawUrlEncode(value: string): string {
   return out
 }
 
-/** PHP strict `base64_decode`: whitespace skipped, any other foreign character or a wrong padding — null. */
+/** PHP strict `base64_decode`: whitespace (space, \t, \n, \r — not \v or \f) skipped, any other foreign character or a wrong padding — null. */
 function base64Decode(value: string): Uint8Array | null {
-  const clean = value.replace(/[ \t\n\r\v\f]/g, '')
+  const clean = value.replace(/[ \t\n\r]/g, '')
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) return null
   const data = clean.replace(/=+$/, '')
   const padding = clean.length - data.length
