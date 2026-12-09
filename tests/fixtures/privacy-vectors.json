@@ -1,6 +1,6 @@
 {
     "about": "Стандарт скрытия личных данных линейки Tools AI (решение владельца 2026-12-09): правила одни, реализации — PHP (shef.toolsai, канон), Go (toolsai-assistant), TypeScript (aiconnect) — проходят этот файл. Люди — метки «Пользователь-N»/«Пользовательница-N» в падеже имени, значение в таблице — имя в именительном; остальное — [ВИД_N]. Править: toolsai, php tools/privacy-vectors.php --update; version растёт при каждой смене правил; соседи переносят файл своими PR и сверяют sha256.",
-    "version": 4,
+    "version": 5,
     "note": "Пояснение модели, которое добавляется в системное сообщение, если что-то скрыто (Shield::NOTE) — в разделе messages, поле masked.",
     "mask": [
         {
@@ -2568,6 +2568,144 @@
                 "ИМЯ": 1,
                 "EMAIL": 1,
                 "ТЕЛЕФОН": 1
+            },
+            "restored": "Ольга Смирнова, +375 29 123-45-67"
+        },
+        {
+            "name": "части с картинкой и файлом: SVG и data без вида — текст, путь адреса, data и file_data по виду содержимого, служебный токен через правила",
+            "messages": [
+                {
+                    "role": "user",
+                    "name": "8-029-123-45-67",
+                    "content": [
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjx0ZXh0PtCa0LvQuNC10L3RgtC60LAg0J7Qu9GM0LPQsCDQodC80LjRgNC90L7QstCwLCDRgtC10LsuICszNzUgMjkgMTIzLTQ1LTY3PC90ZXh0Pjwvc3ZnPg=="
+                            }
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3Ctext%3E%D0%9A%D0%BB%D0%B8%D0%B5%D0%BD%D1%82%D0%BA%D0%B0%20%D0%9E%D0%BB%D1%8C%D0%B3%D0%B0%20%D0%A1%D0%BC%D0%B8%D1%80%D0%BD%D0%BE%D0%B2%D0%B0%2C%20%D1%82%D0%B5%D0%BB.%20%2B375%2029%20123-45-67%3C%2Ftext%3E%3C%2Fsvg%3E"
+                            }
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": "data:;base64,0JrQu9C40LXQvdGC0LrQsCDQntC70YzQs9CwINCh0LzQuNGA0L3QvtCy0LAsINGC0LXQuy4gKzM3NSAyOSAxMjMtNDUtNjc="
+                            }
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": "https://cdn.example.com/clients/olga.smirnova%40example.com/photo+1.png?q=%D0%9E%D0%BB%D1%8C%D0%B3%D0%B0+%D0%A1%D0%BC%D0%B8%D1%80%D0%BD%D0%BE%D0%B2%D0%B0"
+                            }
+                        },
+                        {
+                            "type": "file",
+                            "file": {
+                                "filename": "scan.pdf",
+                                "file_data": "JVBERi0xLjQK"
+                            }
+                        },
+                        {
+                            "type": "file",
+                            "file": {
+                                "filename": "note.txt",
+                                "file_data": "0JrQu9C40LXQvdGC0LrQsCDQntC70YzQs9CwINCh0LzQuNGA0L3QvtCy0LAsINGC0LXQuy4gKzM3NSAyOSAxMjMtNDUtNjc="
+                            }
+                        },
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": "image/png",
+                                "data": "iVBORw0KGgo="
+                            }
+                        },
+                        {
+                            "type": "file",
+                            "source": {
+                                "type": "text",
+                                "media_type": "text/plain",
+                                "data": "Клиентка Ольга Смирнова, тел. +375 29 123-45-67"
+                            }
+                        }
+                    ]
+                }
+            ],
+            "answer": "Пользовательница-1, [ТЕЛЕФОН_1]",
+            "masked": [
+                {
+                    "role": "system",
+                    "content": "Личные данные в тексте заменены метками. Люди — словами «Пользователь-N» (мужчина) и «Пользовательница-N» (женщина), где N — номер: склоняй их как обычные слова («передайте Пользовательнице-N»), номер после дефиса не меняй. Телефоны, адреса, почта и номера — метками вида [ТЕЛЕФОН_N], [АДРЕС_N], [EMAIL_N]: ставь их как есть. В поля имени, фамилии и отчества (NAME, LAST_NAME, SECOND_NAME) ставь метку человека целиком — нужная часть подставится сама. Один человек может стоять под разными метками (полное имя и одно имя): разные номера не значат, что имя перепутали, и род в метке угадан по имени — не ставь это в упрёк. Не угадывай, что за меткой."
+                },
+                {
+                    "role": "user",
+                    "name": "[ТЕЛЕФОН_1]",
+                    "content": [
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjx0ZXh0PtCa0LvQuNC10L3RgtC60LAg0J/QvtC70YzQt9C+0LLQsNGC0LXQu9GM0L3QuNGG0LAtMSwg0YLQtdC7LiBb0KLQldCb0JXQpNCe0J1fMV08L3RleHQ+PC9zdmc+"
+                            }
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3Ctext%3E%D0%9A%D0%BB%D0%B8%D0%B5%D0%BD%D1%82%D0%BA%D0%B0%20%D0%9F%D0%BE%D0%BB%D1%8C%D0%B7%D0%BE%D0%B2%D0%B0%D1%82%D0%B5%D0%BB%D1%8C%D0%BD%D0%B8%D1%86%D0%B0-1%2C%20%D1%82%D0%B5%D0%BB.%20%5B%D0%A2%D0%95%D0%9B%D0%95%D0%A4%D0%9E%D0%9D_1%5D%3C%2Ftext%3E%3C%2Fsvg%3E"
+                            }
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": "data:;base64,0JrQu9C40LXQvdGC0LrQsCDQn9C+0LvRjNC30L7QstCw0YLQtdC70YzQvdC40YbQsC0xLCDRgtC10LsuIFvQotCV0JvQldCk0J7QnV8xXQ=="
+                            }
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": "https://cdn.example.com/clients/%5BEMAIL_1%5D/photo+1.png?q=%D0%9F%D0%BE%D0%BB%D1%8C%D0%B7%D0%BE%D0%B2%D0%B0%D1%82%D0%B5%D0%BB%D1%8C%D0%BD%D0%B8%D1%86%D0%B0-1"
+                            }
+                        },
+                        {
+                            "type": "file",
+                            "file": {
+                                "filename": "scan.pdf",
+                                "file_data": "JVBERi0xLjQK"
+                            }
+                        },
+                        {
+                            "type": "file",
+                            "file": {
+                                "filename": "note.txt",
+                                "file_data": "0JrQu9C40LXQvdGC0LrQsCDQn9C+0LvRjNC30L7QstCw0YLQtdC70YzQvdC40YbQsC0xLCDRgtC10LsuIFvQotCV0JvQldCk0J7QnV8xXQ=="
+                            }
+                        },
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": "image/png",
+                                "data": "iVBORw0KGgo="
+                            }
+                        },
+                        {
+                            "type": "file",
+                            "source": {
+                                "type": "text",
+                                "media_type": "text/plain",
+                                "data": "Клиентка Пользовательница-1, тел. [ТЕЛЕФОН_1]"
+                            }
+                        }
+                    ]
+                }
+            ],
+            "stats": {
+                "ИМЯ": 1,
+                "ТЕЛЕФОН": 1,
+                "EMAIL": 1
             },
             "restored": "Ольга Смирнова, +375 29 123-45-67"
         }

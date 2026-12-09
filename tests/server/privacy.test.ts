@@ -15,7 +15,7 @@ import { matchAll, rx, translate } from '../../server/utils/privacy/pattern'
 // `php tools/privacy-vectors.php --update`); the file is copied here byte for byte.
 // The hash below is the hash of the canonical file: a local edit of the copy turns this test red,
 // a new canonical file means updating the port until every case passes and then the hash.
-const VECTORS_SHA256 = '7ebfe422f9a0222376cd1110eab7cbcabee91912cc8ab02515accadd4dbfe36c'
+const VECTORS_SHA256 = 'cbaaf9a70959b73fdd06ef835f5c7081476262b93cdcb8e760df4752eb58ab56'
 
 interface MaskCase { name: string, text: string, masked: string, map: Record<string, string>, stats: Record<string, number>, residual: Record<string, number> }
 interface UnmaskCase { name: string, text: string, map: Record<string, string>, json?: boolean, restored: string }
@@ -29,10 +29,10 @@ const vectors = JSON.parse(raw.toString('utf8')) as Vectors
 describe('privacy: shared vectors', () => {
   it('the fixture is the canonical file', () => {
     expect(createHash('sha256').update(raw).digest('hex')).toBe(VECTORS_SHA256)
-    expect(vectors.version).toBe(4)
+    expect(vectors.version).toBe(5)
     // Exact sizes: a section that silently lost its cases would leave the run green.
     const sizes = Object.fromEntries((['mask', 'limits', 'unmask', 'answer', 'stream', 'messages'] as const).map(k => [k, vectors[k].length]))
-    expect(sizes).toEqual({ mask: 113, limits: 7, unmask: 16, answer: 6, stream: 10, messages: 14 })
+    expect(sizes).toEqual({ mask: 113, limits: 7, unmask: 16, answer: 6, stream: 10, messages: 15 })
   })
 
   describe.each(['mask', 'limits'] as const)('%s', (section) => {
@@ -172,10 +172,10 @@ describe('privacy: what the vectors mean', () => {
     expect(message.function_call.arguments).toBe('{"q":"olga@example.com"}')
   })
 
-  it('a bare string among content parts is masked; a part without text goes as is', () => {
+  it('a bare string among content parts is masked; a part without text goes as is, the path of its address is masked', () => {
     const image = { type: 'image_url', image_url: { url: 'https://example.com/olga@example.com.png' } }
     const sent = new Shield().mask([{ role: 'user', content: ['Ольга Смирнова', image, { type: 'text', text: '' }, { type: 'x', text: null }] }])
-    expect(sent[1]!.content).toEqual(['Пользовательница-1', image, { type: 'text', text: '' }, { type: 'x', text: null }])
+    expect(sent[1]!.content).toEqual(['Пользовательница-1', { type: 'image_url', image_url: { url: 'https://example.com/%5BEMAIL_1%5D' } }, { type: 'text', text: '' }, { type: 'x', text: null }])
   })
 
   it('an unknown message shape does not go open (fail-closed): strings at any depth are masked, service keys stay', () => {
@@ -193,8 +193,11 @@ describe('privacy: what the vectors mean', () => {
     const odd = new Shield().mask(messages) as any[]
     const wire = JSON.stringify(odd)
     expect(['Смирнов', 'Ольга', '123-45-67', '765-43-21', 'olga@example.com', 'Ленина'].filter(v => wire.includes(v))).toEqual([])
-    expect([odd[2].tool_calls[0].id, odd[2].tool_calls[0].function.name, odd[3].tool_call_id, odd[3].content[1].name, odd[2].audio.id, odd[2].role])
-      .toEqual(['call_375291234567', 'crm_find', 'call_375291234567', 'crm_find', 'a1', 'assistant'])
+    expect([odd[2].tool_calls[0].function.name, odd[3].content[1].name, odd[2].audio.id, odd[2].role]).toEqual(['crm_find', 'crm_find', 'a1', 'assistant'])
+    // A run of 7+ digits in a service value becomes letters (HMAC on the key of the request): the number does not go,
+    // the call and the tool answer stay linked.
+    const callId: string = odd[2].tool_calls[0].id
+    expect([callId.includes('375291234567'), /^call_n[a-p]{12}$/.test(callId), odd[3].tool_call_id === callId]).toEqual([false, true, true])
     // Inside the data (call arguments) "name" and "type" are data: masked as any string.
     expect(odd[2].tool_calls[0].function.arguments).toEqual({ phone: '[ТЕЛЕФОН_1]', name: 'Пользовательница-1', type: '[EMAIL_1]' })
     expect(odd[4]).toBe('Пользовательница-1 просила перезвонить')
@@ -267,6 +270,95 @@ describe('privacy: what the vectors mean', () => {
     expect(sent[1].content[0].image_url.url).toBe('https://cdn.example.com/a.png?q=a+b%20c&name=%D0%9F%D0%BE%D0%BB%D1%8C%D0%B7%D0%BE%D0%B2%D0%B0%D1%82%D0%B5%D0%BB%D1%8C%D0%BD%D0%B8%D1%86%D0%B0-1&x')
     // RFC 3986: "!", "(" and ")" are encoded too, as PHP rawurlencode does (encodeURIComponent keeps them).
     expect(sent[1].content[1].image_url.url).toBe('https://cdn.example.com/b.png?who=%D0%9F%D0%BE%D0%BB%D1%8C%D0%B7%D0%BE%D0%B2%D0%B0%D1%82%D0%B5%D0%BB%D1%8C%D0%BD%D0%B8%D1%86%D0%B0-2%21%28%D0%BA%D0%BB%D0%B8%D0%B5%D0%BD%D1%82%29')
+  })
+
+  describe('content parts with a file: only allowed kinds, anything unclear is refused (toolsai#823, round 2)', () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const one = (part: unknown): any => (new Shield().mask([{ role: 'user', content: [part] }]).at(-1)!.content as unknown[])[0]
+    const refused = (part: unknown): boolean => {
+      try {
+        new Shield().mask([{ role: 'user', content: [part] }])
+      } catch (e) {
+        return e instanceof MaskError
+      }
+      return false
+    }
+    const secret = 'Клиентка Ольга Смирнова, тел. +375 29 123-45-67'
+    const hidden = 'Клиентка Пользовательница-1, тел. [ТЕЛЕФОН_1]'
+    const b64 = (value: string | Uint8Array): string => Buffer.from(value as string).toString('base64')
+    const bytes = (...codes: number[]): Uint8Array => Uint8Array.from(codes)
+    const noSecret = (value: string): boolean => !value.includes('Смирнов') && !value.includes('123-45-67')
+
+    it('a data URL without a type is text; a type not on the list, broken base64, non-UTF-8 — refused', () => {
+      expect(Buffer.from(one({ type: 'image_url', image_url: { url: 'data:;base64,' + b64(secret) } }).image_url.url.slice('data:;base64,'.length), 'base64').toString('utf8')).toBe(hidden)
+      expect([
+        refused({ type: 'image_url', image_url: { url: 'data:video/mp4;base64,AAAA' } }),
+        refused({ type: 'file', file: { file_data: 'data:application/octet-stream;base64,' + b64(secret) } }),
+        refused({ type: 'image_url', image_url: { url: 'data:application/zip,' + encodeURIComponent(secret) } }),
+        refused({ type: 'file', file: { file_data: 'data:text/plain;base64,@@@не base64@@@' } }),
+        refused({ type: 'file', file: { file_data: 'data:text/plain;base64,' + b64(Buffer.concat([Buffer.from([0xC0, 0xC1, 0xFF]), Buffer.from(' Ольга')])) } }),
+        refused({ type: 'image_url', image_url: { url: 'data:text/plain,%C0%C1 Ольга' } })
+      ]).toEqual([true, true, true, true, true, true])
+    })
+
+    it('SVG is a picture made of text: decoded, masked, put back (base64 and %-record)', () => {
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>' + secret + '</text></svg>'
+      const svg64: string = one({ type: 'image_url', image_url: { url: 'data:image/svg+xml;base64,' + b64(svg) } }).image_url.url
+      const svgUtf: string = one({ type: 'image_url', image_url: { url: 'data:image/svg+xml;utf8,' + encodeURIComponent(svg) } }).image_url.url
+      expect([Buffer.from(svg64.slice('data:image/svg+xml;base64,'.length), 'base64').toString('utf8'), decodeURIComponent(svgUtf.slice('data:image/svg+xml;utf8,'.length))])
+        .toEqual(Array(2).fill('<svg xmlns="http://www.w3.org/2000/svg"><text>' + hidden + '</text></svg>'))
+    })
+
+    it('`data` goes as is only as base64 with a binary kind next to it', () => {
+      const png = b64(bytes(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0, 0, 0, 0, 0))
+      expect([one({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } }).source.data,
+        one({ type: 'input_audio', input_audio: { data: 'UklGRiQAAABXQVZF', format: 'wav' } }).input_audio.data]).toEqual([png, 'UklGRiQAAABXQVZF'])
+      expect([noSecret(one({ type: 'file', source: { type: 'text', media_type: 'text/plain', data: secret } }).source.data),
+        noSecret(one({ type: 'image', source: { type: 'base64', data: secret } }).source.data),
+        noSecret(one({ type: 'input_audio', input_audio: { data: secret, format: 'wav' } }).input_audio.data)]).toEqual([true, true, true])
+    })
+
+    it('file_data without a data prefix: a binary file by its first bytes as is, UTF-8 text masked, anything else refused', () => {
+      const pdf = b64(Buffer.concat([Buffer.from('%PDF-1.4\n%'), Buffer.from([0xE2, 0xE3, 0xCF, 0xD3, 0x0A])]))
+      const mp3 = b64(bytes(0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0))
+      const frame = b64(bytes(0xFF, 0xFB, 0x90, 0x00))
+      const webp = b64(Buffer.concat([Buffer.from('RIFF'), Buffer.from([0, 0, 0, 0]), Buffer.from('WEBPVP8 ')]))
+      expect([pdf, mp3, frame, webp].map(data => one({ type: 'file', file: { file_data: data } }).file.file_data)).toEqual([pdf, mp3, frame, webp])
+      expect(Buffer.from(one({ type: 'file', file: { file_data: b64(secret) } }).file.file_data, 'base64').toString('utf8')).toBe(hidden)
+      expect([
+        refused({ type: 'file', file: { file_data: secret } }),
+        refused({ type: 'file', file: { file_data: b64(Buffer.concat([Buffer.from([0, 1, 2, 0xC0, 0xC1, 0xFF]), Buffer.from(secret)])) } }),
+        // RIFF without WEBP/WAVE at offset 8 is not a known kind.
+        refused({ type: 'file', file: { file_data: b64(Buffer.concat([Buffer.from('RIFF'), Buffer.from([0, 0, 0, 0]), Buffer.from('AVI '), Buffer.from([0xFF, 0xFE])])) } })
+      ]).toEqual([true, true, true])
+    })
+
+    it('the path of an http(s) address: segments go through the rules, the host stays; "+" in the path is a plus', () => {
+      const address: string = one({ type: 'image_url', image_url: { url: 'https://cdn.example.com/clients/olga.smirnova%40example.com/%D0%A1%D0%BC%D0%B8%D1%80%D0%BD%D0%BE%D0%B2%D0%B0%20%D0%9E%D0%BB%D1%8C%D0%B3%D0%B0/photo.png' } }).image_url.url
+      expect([address.startsWith('https://cdn.example.com/clients/'), address.endsWith('/photo.png'), decodeURIComponent(address).includes('olga.smirnova'), decodeURIComponent(address).includes('Смирнов')])
+        .toEqual([true, true, false, false])
+      // rawurldecode in the path: "+" stays a plus, so "+375 29 123-45-67" is still a phone there.
+      expect(one({ type: 'image_url', image_url: { url: 'https://cdn.example.com/a/+375%2029%20123-45-67/b' } }).image_url.url).toBe('https://cdn.example.com/a/%5B%D0%A2%D0%95%D0%9B%D0%95%D0%A4%D0%9E%D0%9D_1%5D/b')
+    })
+
+    it('a service token: what the rules find is masked; 7+ digits in a row become letters, the same in the call and the answer', () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const tok = new Shield().mask<any>([{ role: 'user', name: '8-029-123-45-67', content: 'ок' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_80291234567', type: 'function', function: { name: 'crm_find', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'call_80291234567', content: 'ок' }])
+      expect([tok[1].name, /[0-9]{7}/.test(tok[2].tool_calls[0].id), tok[3].tool_call_id === tok[2].tool_calls[0].id,
+        new Shield().mask([{ role: 'tool', tool_call_id: 'call_123456', content: 'ок' }])[0]!.tool_call_id]).toEqual(['[ТЕЛЕФОН_1]', false, true, 'call_123456'])
+      // A key of its own per request: another request gives another replacement.
+      const id = (): string => (new Shield().mask([{ role: 'tool', tool_call_id: 'call_80291234567', content: 'ок' }])[0]!.tool_call_id as string)
+      expect(id()).not.toBe(id())
+    })
+  })
+
+  it('formsOf: candidates of different stems come in the order they were accepted, not by the length of the cut ending', () => {
+    const vault = new Vault()
+    vault.learn('Ким', 'ким')
+    vault.learn('Кимом', 'кимом')
+    expect(vault.formsOf('Кимом')).toEqual(['Ким', 'Кимом'])
   })
 
   it('opaque values of the provider go as is; the text of reasoning is masked', () => {
