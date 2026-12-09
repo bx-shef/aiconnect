@@ -40,6 +40,7 @@ export class Vault {
     return this.known
   }
 
+  /** The tag of a value: the same kind and key give the same tag, a new pair gets the next number. */
   tag(kind: string, key: string, value: string): string {
     const id = kind + '|' + key
     let tag = this.tags.get(id)
@@ -63,6 +64,7 @@ export class Vault {
     return Object.fromEntries(this.counter)
   }
 
+  /** Nothing was hidden: the request goes without the note, the answer needs no restore. */
   isEmpty(): boolean {
     return this.values.size === 0
   }
@@ -143,7 +145,7 @@ const ADJECTIVE_STEM = /^(\p{Lu}\p{Ll}+(?:ск|цк))(?:ий|ого|ому|им|
  * The stem of an accepted word and its case endings: "Абдрахманова" → "Абдрахманов" + (а|у|ой…),
  * "Гульнара" → "Гульнар" + (а|ы|е|у|ой…), "Ким" → "Ким" + (|а|у|ом|е). A word that is not capitalised — as is.
  */
-export function nameForms(word: string): [string, string] {
+function nameForms(word: string): [string, string] {
   if (!CAPITAL_NAME.test(word)) return [word, '']
   const surname = SURNAME_STEM.exec(word)
   if (surname !== null) return [surname[1]!, '(?:а|у|ым|ом|е|ой|ую|ых|ыми|ы)?']
@@ -204,7 +206,10 @@ function residual(masked: string, detectors: Detector[]): Record<string, number>
 }
 
 /**
+ * Replaces personal data in one text with tags. Synchronous: a large text holds the event loop for its whole
+ * length (see docs/PRIVACY.md, "Размер текста") — the caller caps or chunks attachments.
  * @param vault shared tag table of the request; omitted — a fresh one for this text
+ * @param detectors the rules; the canonical set unless a test passes its own
  * @throws MaskError when the text is not well-formed Unicode
  */
 export function mask(text: string, vault: Vault = new Vault(), detectors: Detector[] = DETECTORS): MaskResult {

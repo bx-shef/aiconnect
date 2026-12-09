@@ -14,6 +14,8 @@ function jsonBody(value: string): string {
 }
 
 /**
+ * Puts the real values back instead of the tags of one text.
+ * @param map tag → value, from `Vault.map()`
  * @param json the text is JSON: the value is inserted escaped, so a quote in a name keeps it parseable
  */
 export function unmaskText(text: string, map: Record<string, string>, json = false): string {
@@ -47,7 +49,7 @@ export function unmaskAnswer(text: string, map: Record<string, string>): string 
   return unmaskText(text, map, isJson)
 }
 
-/** Parsed JSON (or a string): values are put into string leaves, keys are left alone. */
+/** Parsed JSON (or a string): values are put into string leaves, keys are left alone (as in the PHP canon). */
 export function unmaskData<T>(data: T, map: Record<string, string>): T {
   if (typeof data === 'string') return unmaskText(data, map) as T
   if (Array.isArray(data)) return data.map(item => unmaskData(item, map)) as T
@@ -58,12 +60,15 @@ export function unmaskData<T>(data: T, map: Record<string, string>): T {
 }
 
 /** The longest tag, "[ДОКУМЕНТ_12345]", with room for spaces. */
-export const HOLD_MAX = 24
+const HOLD_MAX = 24
 
 const OPEN_TAG = rx(String.raw`^\[\s*[\p{L}]*[\s_]*\d*\s*$`)
 const BARE_TAIL = rx(String.raw`(?<![\p{L}\p{N}_])([\p{L}]+)(_\d*)?$`, 'd')
 
-/** Position from which the tail must be held back; text length — nothing to hold. */
+/**
+ * Position from which the tail must be held back; text length — nothing to hold.
+ * `$` here is the end of the text only (no `m` flag), as PCRE `$` with the D modifier in the canon.
+ */
 export function holdFrom(text: string): number {
   const window = Array.from(text.slice(Math.max(0, text.length - HOLD_MAX * 2))).slice(-HOLD_MAX).join('')
   const base = text.length - window.length
@@ -81,12 +86,15 @@ export function holdFrom(text: string): number {
 /**
  * Unmasking for a streamed answer: a tag may arrive split between chunks ("[ИМ" + "Я_1]").
  * push() returns only the part where a tag cannot continue; flush() returns the rest at the end.
+ * Values are inserted as plain text, not JSON-escaped: a streamed JSON answer with a quote or a backslash
+ * in a value does not parse — collect such an answer whole and use `unmaskAnswer`.
  */
 export class StreamUnmasker {
   private tail = ''
 
   constructor(private readonly map: Record<string, string>) {}
 
+  /** The next chunk of the answer; returns the restored text that is safe to show now (may be empty). */
   push(chunk: string): string {
     const text = this.tail + chunk
     const cut = holdFrom(text)
@@ -94,6 +102,7 @@ export class StreamUnmasker {
     return unmaskText(text.slice(0, cut), this.map)
   }
 
+  /** The end of the answer: returns what was held back. */
   flush(): string {
     const text = this.tail
     this.tail = ''

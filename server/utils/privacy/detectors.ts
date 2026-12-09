@@ -25,7 +25,7 @@ function span(start: number, value: string, kind: Kind, key: string, weight: num
 // Bounded and anchored to the start of a run: a long run without "@" is tried once, not from every position.
 const EMAIL = rx(String.raw`(?<![\p{L}\p{N}._%+\-])[\p{L}\p{N}._%+\-]{1,64}@[\p{L}\p{N}\-]{1,63}(?:\.[\p{L}\p{N}\-]{1,63}){1,8}`)
 
-export const detectEmail: Detector = (text) => {
+const detectEmail: Detector = (text) => {
   return matchAll(EMAIL, text).map((m) => {
     const value = rtrimChars(m[0], '.-')
     return span(m.index, value, KIND.EMAIL, lower(value))
@@ -38,10 +38,12 @@ const IBAN = rx(String.raw`(?<![\p{L}\p{N}\[_])(?:BY|RU|UA|PL|LT|LV|KZ|DE)\d{2}(
 const TAXID = rx(String.raw`(?:УНП|ИНН|ОКПО)\s*[:№#]?\s*((?:\d[ ]?){8,11}\d)(?![\p{L}\p{N}])`)
 const PASSPORT_BY = rx(String.raw`(?<![\p{L}\p{N}\[_])[A-ZА-Я]{2}\s?\d{7}(?![\p{L}\p{N}\]_])`)
 const PASSPORT_RU = rx(String.raw`паспорт\p{L}*[^\d]{0,20}(\d{2}\s?\d{2}\s?\d{6})`, 'i')
-// 12–21 digits. A bare number right after `":` in data is a field value (a timestamp, an ID): a tag there would break JSON.
-const LONG_NUMBER = rx(String.raw`(?<![\p{L}\p{N}\[_])(?<!":)(?<!": )(?:\d[ \-]?){11,20}\d(?![\p{L}\p{N}\]_])`)
+// 12–21 digits, spaces and dashes allowed: a card, an account and other long numbers.
+const LONG_NUMBER = rx(String.raw`(?<![\p{L}\p{N}\[_])(?:\d[ \-]?){11,20}\d(?![\p{L}\p{N}\]_])`)
+/** The text right before a bare number in data: `"key":` or `"key": `. */
+const JSON_VALUE_BEFORE = /": ?$/
 
-export function luhn(value: string): boolean {
+function luhn(value: string): boolean {
   let sum = 0
   let alt = false
   for (let i = value.length - 1; i >= 0; i--) {
@@ -56,7 +58,7 @@ export function luhn(value: string): boolean {
   return sum % 10 === 0
 }
 
-export const detectLongNumber: Detector = (text) => {
+const detectLongNumber: Detector = (text) => {
   const out: Span[] = []
   for (const m of matchAll(IBAN, text)) {
     const key = noSpace(m[0]).toUpperCase()
@@ -73,8 +75,10 @@ export const detectLongNumber: Detector = (text) => {
   }
   for (const m of matchAll(LONG_NUMBER, text)) {
     const d = digits(m[0])
-    const kind = d.length >= 13 && d.length <= 19 && luhn(d) ? KIND.CARD : KIND.NUMBER
-    out.push(span(m.index, m[0], kind, d))
+    const isCard = d.length >= 13 && d.length <= 19 && luhn(d)
+    // A bare number right after `":` in data is a field value (a timestamp, an ID): left alone unless it is a card number.
+    if (!isCard && JSON_VALUE_BEFORE.test(before(text, m.index, 3))) continue
+    out.push(span(m.index, m[0], isCard ? KIND.CARD : KIND.NUMBER, d))
   }
   return out
 }
@@ -83,13 +87,15 @@ export const detectLongNumber: Detector = (text) => {
 
 // A run of numbers on one line: a line break ends it — a number and a figure from the next line are different things.
 const PHONE_RUN = rx(String.raw`(?<![\p{L}\p{N}\[_.])\+?\(?\d+(?:(?:\)?[ \t\p{Zs}\-]+\(?|,[ \t\p{Zs}]+|\)|\()\d+){0,40}(?![\p{L}\p{N}\]_]|[.,]\d)`)
+/** A phone has at most 15 digits: a piece of a run is not grown beyond that, or a table of numbers takes long to parse. */
+const MAX_DIGITS = 15
 /** Mobile operators and Minsk: seven more digits must follow. */
 const BY_CODES = ['25', '29', '33', '44', '17']
 const BEFORE_STOP = rx(String.raw`(?:арт\p{L}*\.?|модел\p{L}*|код\p{L}*|заказ\p{L}*|накладн\p{L}*|счёт\p{L}*|счет\p{L}*|позици\p{L}*|№)(?:\s+номер)?\s*[:№#]?\s*$`, 'i')
 const AFTER_STOP = rx(String.raw`^\s*(?:руб|byn|br(?![\p{L}\p{N}_])|р\.|usd|eur|\$|€|долл|евро|шт|кг|мм|см|%)`, 'i')
 
 /** Key "375291234567": "+375 29 123-45-67" and "80291234567" are one number. */
-export function phoneKey(run: string): string {
+function phoneKey(run: string): string {
   const d = digits(run)
   if (d.length === 11 && d.startsWith('80')) return '375' + d.slice(2)
   if (d.length === 11 && d.startsWith('8')) return '7' + d.slice(1)
@@ -97,7 +103,9 @@ export function phoneKey(run: string): string {
   return d
 }
 
-/** @param whole the run as a whole; a seven-digit number without a code is not taken as a piece of a run */
+const SEVEN_DASHED = /^\d{3}-\d{2}-\d{2}$/
+
+/** @param whole the run as a whole; a seven-digit number without a code is taken as a piece of a run only in the shape "123-45-67" */
 function isPhone(run: string, whole: boolean): boolean {
   const d = digits(run)
   const len = d.length
@@ -114,6 +122,10 @@ function isPhone(run: string, whole: boolean): boolean {
   if (len === 11 && (d.startsWith('7') || d.startsWith('8')) && groups.length >= 3) return true
   if (len === 12 && d.startsWith('380')) return true
   if (len === 9 && BY_CODES.includes(d.slice(0, 2)) && groups.length >= 2 && groups[0] === 2) return true
+  // 017 123 45 67, 029 123-45-67
+  if (len === 10 && d.startsWith('0') && BY_CODES.includes(d.slice(1, 3)) && groups.length >= 2) return true
+  // 123-45-67 — as a piece of a run too: "123-45-67, 29 123 45 67"
+  if (len === 7 && SEVEN_DASHED.test(run)) return true
   return whole && len === 7 && ['3-2-2', '3-4', '2-2-3'].includes(shape)
 }
 
@@ -130,9 +142,17 @@ function phonePieces(run: string): Array<[number, number]> {
   for (let i = 0; i < groups.length; i++) {
     let from = groups[i]!.index
     if (from > 0 && run[from - 1] === '+') from--
-    for (let j = groups.length - 1; j >= i; j--) {
-      if (i === 0 && j === groups.length - 1) continue
-      const to = groups[j]!.index + groups[j]![0].length
+    let last = i
+    let count = groups[i]![0].length
+    while (last + 1 < groups.length && count + groups[last + 1]![0].length <= MAX_DIGITS) {
+      last++
+      count += groups[last]![0].length
+    }
+    for (let j = last; j >= i; j--) {
+      if (count < 7) break // nothing shorter is a phone
+      const len = groups[j]![0].length
+      count -= len
+      const to = groups[j]!.index + len
       if (isPhone(run.slice(from, to), false)) {
         out.push([from, to])
         i = j
@@ -143,7 +163,7 @@ function phonePieces(run: string): Array<[number, number]> {
   return out
 }
 
-export const detectPhone: Detector = (text) => {
+const detectPhone: Detector = (text) => {
   const out: Span[] = []
   for (const m of matchAll(PHONE_RUN, text)) {
     for (const [from, to] of phonePieces(m[0])) {
@@ -162,18 +182,19 @@ const BOUND = String.raw`(?<![\p{L}\p{N}\[_])`
 const MARK = String.raw`(?i:улиц[аеуыи]|ул\.|проспект\p{L}*|пр-т\.?|переул\p{L}*|пер\.|бульвар\p{L}*|тракт\p{L}*|проезд\p{L}*|шоссе|площад[ьи]|микрорайон\p{L}*|мкр\.?|деревн[яеиюь]\p{L}*|дер\.|посёл\p{L}*|посел\p{L}*|пос\.|агрогород\p{L}*|аг\.)`
 /** A space inside a line: an address does not run over a line break. */
 const H = String.raw`[ \t\p{Zs}]`
-const HOUSE = String.raw`(?:[ \t\p{Zs},]*(?i:дом|д\.|корпус|корп\.|к\.|квартир\p{L}*|кв\.|подъезд\p{L}*|этаж\p{L}*)?[ \t\p{Zs}]*(?<!\d)\d+(?!\d|\.\d)\p{L}?(?:\/\d+)?)`
+const HOUSE = String.raw`(?:[ \t\p{Zs},]*(?i:дом|д\.|корпус|корп\.|к\.|квартир\p{L}*|кв\.|подъезд\p{L}*|этаж\p{L}*)?[ \t\p{Zs}]*(?<!\d)\d+(?!\d|\.\d|%)\p{L}?(?:\/\d+)?(?![ \t\p{Zs}]*(?i:этаж|подъезд|год|лет|раз|шт|комнат)))`
 /** After "дом 5", "кв. 3" these words mean a term, a count or a quarter, not an address. */
 const NOT_HOUSE = String.raw`(?![ \t\p{Zs}]*(?i:год|лет|этаж|комнат|квартал|раз|месяц|недел|дн|шт|м2|кв\.?[ \t\p{Zs}]*м))`
 // A word of a street name: "Ленина", "Я." (a dot only after an initial: "ул. Ленина. 5 человек" is the end of a sentence).
 const STREET_WORD = String.raw`(?:\p{Lu}\p{L}?\.|[\p{Lu}\d][\p{L}\d\-]*(?![\p{L}\d\-]))`
 const ADDRESS_FULL = rx(BOUND + MARK + H + String.raw`+(?:\d+` + H + String.raw`+)?(?:\p{Lu}\p{L}?\.` + H + String.raw`*)?\p{Lu}[\p{L}\d\-]*(?![\p{L}\d\-])` + H + '*(?:' + STREET_WORD + H + '*){0,2}?' + HOUSE + String.raw`{0,4}(?=[\s,.!?;)]|$)`)
-const ADDRESS_HOUSE = rx(BOUND + String.raw`(?<!\d[ ])(?i:дом|квартир\p{L}*|кв\.)` + H + '*(?:номер' + H + String.raw`*)?\d{1,4}\p{L}?(?:\/\d+)?(?![\p{L}\p{N}\]_])` + NOT_HOUSE)
+const ADDRESS_HOUSE = rx(BOUND + String.raw`(?<!\d[ ])(?i:дом|квартир\p{L}*|кв\.)` + H + '*(?:номер' + H + String.raw`*)?\d{1,4}\p{L}?(?:\/\d+)?(?![\p{L}\p{N}\]_%])` + NOT_HOUSE)
 const ADDRESS_STREET_HOUSE = rx(BOUND + String.raw`\p{Lu}\p{Ll}{2,}` + H + String.raw`+(?i:д\.|дом)` + H + String.raw`*\d{1,4}\p{L}?(?:\/\d+)?(?:[ \t\p{Zs},]*(?i:кв\.|квартир\p{L}*)` + H + String.raw`*\d{1,4})?(?![\p{L}\p{N}\]_])` + NOT_HOUSE)
-const ADDRESS_WEAK = rx(BOUND + String.raw`(\p{Lu}\p{Ll}{2,}(?:ая|яя|ого|его|ова|ева|ёва|ина|ына|ской|цкой|ского|цкого|ной|ули))` + H + String.raw`+(\d{1,3}\p{L}?(?:\/\d{1,3})?)(?=` + H + String.raw`*(?:[.,;!?](?!\d)|$))`, 'm')
+const ADDRESS_WEAK = rx(BOUND + String.raw`(\p{Lu}\p{Ll}{2,}(?:ая|яя|ого|его|ова|ева|ёва|ина|ына|ской|цкой|ского|цкого|ной|ули))` + H + String.raw`+(\d{1,3}\p{L}?(?:\/\d{1,3})?)(?=` + H + String.raw`*(?:[.,;!?](?!\d)|(?![^\n])))`)
 
 /** Capitalised words after which a number is not a house: brands, months, service words. */
 const NOT_STREET = new Set([
+  'итоговая', 'общая', 'средняя', 'минимальная', 'максимальная', 'полная', 'новая', 'старая', 'первая', 'вторая', 'третья', 'последняя', 'следующая', 'текущая',
   'машина', 'корзина', 'витрина', 'половина', 'причина', 'величина', 'глубина', 'ширина', 'длина', 'толщина', 'цена',
   'модель', 'артикул', 'серия', 'страница', 'номер', 'заказ', 'минус', 'плюс', 'стига', 'хускварна',
   'керхер', 'карчер', 'гардена', 'бош', 'макита', 'штиль', 'хонда', 'мтд',
@@ -182,7 +203,7 @@ const NOT_STREET = new Set([
   'ноября', 'декабря'
 ])
 
-export const detectAddress: Detector = (text) => {
+const detectAddress: Detector = (text) => {
   const out: Span[] = []
   const w = WEIGHT[KIND.ADDRESS]
   for (const m of matchAll(ADDRESS_FULL, text)) {
@@ -290,7 +311,7 @@ const NAME_AFTER_SIBLING = rx(String.raw`"(?i:last_?name|second_?name)"\s*:\s*"[
 const SURNAME_AFTER_NAME = rx(String.raw`^\s+(` + SURNAME + ')' + WORD_END, 'd')
 const SURNAME_BEFORE_NAME = rx(BOUND + '(' + SURNAME + String.raw`)\s+$`, 'd')
 
-export const detectName: Detector = (text) => {
+const detectName: Detector = (text) => {
   const out: Span[] = []
   const w = WEIGHT[KIND.NAME]
   const accepted = new Set<string>()
@@ -368,7 +389,7 @@ export const detectName: Detector = (text) => {
  * take for ours. Such a fragment gets a tag of its own (the value is the fragment itself), otherwise a tag typed
  * by a person or stored in CRM would turn into somebody else's value in the answer.
  */
-export const detectTag: Detector = (text) => {
+const detectTag: Detector = (text) => {
   if (!text.includes('_') && !text.includes('[')) return []
   return matchAll(ANY_TAG, text).map(m => span(m.index, m[0], (m[1] ?? m[3]!).toUpperCase() as Kind, 'tag:' + m[0], 100))
 }

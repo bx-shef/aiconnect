@@ -85,12 +85,21 @@ export function rx(source: string, flags = ''): RegExp {
   return new RegExp(translate(source), flags.includes('u') ? flags : flags + 'u')
 }
 
+/** Global clones of the source patterns: compiled once per pattern, not on every call. */
+const globals = new WeakMap<RegExp, RegExp>()
+
 /** All matches with their offsets; group offsets come from the `d` flag. */
 export function matchAll(re: RegExp, text: string): RegExpExecArray[] {
-  const flags = new Set(re.flags.split(''))
-  flags.add('g')
-  flags.add('d')
-  const global = new RegExp(re.source, [...flags].join(''))
+  let global = globals.get(re)
+  if (global === undefined) {
+    const flags = new Set(re.flags.split(''))
+    flags.add('g')
+    flags.add('d')
+    global = new RegExp(re.source, [...flags].join(''))
+    globals.set(re, global)
+  }
+  // The clone is shared between calls: every scan starts from the beginning.
+  global.lastIndex = 0
   const out: RegExpExecArray[] = []
   let m: RegExpExecArray | null
   while ((m = global.exec(text)) !== null) {

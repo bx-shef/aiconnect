@@ -2,7 +2,7 @@
 // the tags is added to the system message, the answer comes back with the real values.
 // One Shield — one request: the tag table lives in it and is never stored or logged.
 
-import { learn, mask, Vault } from './masker'
+import { learn, mask, MaskError, Vault } from './masker'
 import { StreamUnmasker, unmaskAnswer } from './unmasker'
 
 /** What the model is told about the tags. Added only when something was hidden. Same text in PHP and Go. */
@@ -17,25 +17,48 @@ export interface ChatMessage {
 
 const rtrim = (value: string): string => value.replace(/[ \t\n\r\0\v]+$/, '')
 
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+
 /**
- * Texts of one message: string content, text parts of a content array ({ type: 'text', text }) and
- * tool-call arguments (tool_calls[].function.arguments, a JSON string). Returns a copy when something changed.
+ * Texts of one message: string content, text parts of a content array ({ type: 'text', text }), a bare string
+ * inside that array, the model's reasoning from the history (reasoning_content) and tool-call arguments
+ * (tool_calls[].function.arguments and the legacy function_call.arguments, a JSON string).
+ * `name` is left alone: a provider takes only Latin letters, digits, "_" and "-" there.
+ * Parts without `text` (image_url, input_audio, file) go as they are: a URL or binary data is not parsed.
+ *
+ * A new text field of a message is added here: what is not listed goes to the provider as is.
+ * Returns a copy; the message itself is never changed.
+ *
+ * @throws MaskError content of a shape that is not known — it cannot be checked, so it must not be sent
  */
 function texts<T extends ChatMessage>(message: T, fn: (text: string) => string): T {
   const out: ChatMessage = { ...message }
-  if (typeof message.content === 'string' && message.content !== '') {
-    out.content = fn(message.content)
-  } else if (Array.isArray(message.content)) {
-    out.content = message.content.map((part: unknown) => {
-      const p = part as { text?: unknown } | null
-      return p !== null && typeof p === 'object' && typeof p.text === 'string' && p.text !== '' ? { ...p, text: fn(p.text) } : part
+  const content: unknown = message.content
+  if (typeof content === 'string') {
+    if (content !== '') out.content = fn(content)
+  } else if (Array.isArray(content)) {
+    out.content = content.map((part: unknown) => {
+      if (typeof part === 'string') return part === '' ? part : fn(part)
+      if (!isObject(part)) throw new MaskError('message content part is not an object')
+      if (part.text === undefined || part.text === null) return part
+      if (typeof part.text !== 'string') throw new MaskError('message content part text is not a string')
+      return part.text === '' ? part : { ...part, text: fn(part.text) }
     })
+  } else if (content !== undefined && content !== null) {
+    throw new MaskError('message content is neither a string nor a list of parts')
+  }
+  if (typeof message.reasoning_content === 'string' && message.reasoning_content !== '') {
+    out.reasoning_content = fn(message.reasoning_content)
+  }
+  const legacy: unknown = message.function_call
+  if (isObject(legacy) && typeof legacy.arguments === 'string' && legacy.arguments !== '') {
+    out.function_call = { ...legacy, arguments: fn(legacy.arguments) }
   }
   if (Array.isArray(message.tool_calls)) {
     out.tool_calls = message.tool_calls.map((call: unknown) => {
-      const c = call as { function?: { arguments?: unknown } } | null
-      const args = c?.function?.arguments
-      return typeof args === 'string' && args !== '' ? { ...c, function: { ...c!.function, arguments: fn(args) } } : call
+      const func: unknown = isObject(call) ? call.function : null
+      const args: unknown = isObject(func) ? func.arguments : null
+      return typeof args === 'string' && args !== '' ? { ...(call as object), function: { ...(func as object), arguments: fn(args) } } : call
     })
   }
   return out as T
@@ -46,10 +69,15 @@ export class Shield {
   private readonly left: Record<string, number> = {}
 
   /**
-   * Hides the string content of every message, whatever the role.
-   * @throws MaskError — then the request must not be sent
+   * Hides the texts of every message, whatever the role (see `texts` for the fields). The input is not changed.
+   * @throws MaskError a text is not well-formed Unicode, a message or its content has an unknown shape.
+   *   Any exception from here means: the request must not be sent.
    */
   mask<T extends ChatMessage>(messages: T[]): T[] {
+    if (!Array.isArray(messages)) throw new MaskError('messages is not a list')
+    for (const message of messages) {
+      if (!isObject(message)) throw new MaskError('message is not an object')
+    }
     // Names of the whole request first: a surname from a later message is hidden in an earlier one too.
     for (const message of messages) {
       texts(message, (text) => {
@@ -91,8 +119,9 @@ export class Shield {
 }
 
 /**
- * Setting PRIVACY_MASK: on unless it is explicitly "0", "false", "off" or "no".
+ * Setting PRIVACY_MASK: on unless it is explicitly "0", "false", "off", "no" or "n" (any letter case).
  * An empty or unknown value means on — a typo must not open the data.
+ * The module does not read the environment itself: the caller passes the value and skips Shield when it is off.
  */
 export function privacyEnabled(value: string | undefined | null): boolean {
   return !['0', 'false', 'off', 'no', 'n'].includes((value ?? '').trim().toLowerCase())

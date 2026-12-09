@@ -1,6 +1,6 @@
 # Архитектура
 
-> Last reviewed: 2026-11-01
+> Last reviewed: 2026-12-09
 
 Как устроено приложение и почему так. Вызовы REST — `docs/REST_METHODS.md`, протокол
 `ai.engine.register` — `docs/RESEARCH.md`, план — `docs/PLAN.md`.
@@ -65,7 +65,8 @@ server/middleware/ заголовки страниц (CSP) и пределы з�
 server/utils/      проверка фрейм-токена (frameAuth), SSRF-гард (b24Host), хранилище токенов
                    (tokenStore + secretCrypto), клиент REST (b24Client), разбор событий
                    (b24Events), сверка установки (verifyInstallMember), пределы запросов
-                   (requestLimits, rateLimit), коммит сборки (buildInfo), шпион протокола (spy)
+                   (requestLimits, rateLimit), коммит сборки (buildInfo), шпион протокола (spy),
+                   скрытие личных данных перед моделью (privacy/ — не подключено, docs/PRIVACY.md)
 ```
 
 `shared/` сейчас нет: общих для страниц и сервера правил шпиону не нужно. Алиас `#shared`
