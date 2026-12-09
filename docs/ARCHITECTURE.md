@@ -1,6 +1,6 @@
 # Архитектура
 
-> Last reviewed: 2026-11-01
+> Last reviewed: 2026-12-09
 
 Как устроено приложение и почему так. Вызовы REST — `docs/REST_METHODS.md`, протокол
 `ai.engine.register` — `docs/RESEARCH.md`, план — `docs/PLAN.md`.
@@ -12,7 +12,7 @@ BitrixGPT, и отвечает ошибкой или тестовым текст
 
 ## Стек
 
-Nuxt 4 (SPA, `ssr: false`) + `@bitrix24/b24ui-nuxt` (интерфейс) + `@bitrix24/b24jssdk` (REST из
+Nuxt 4 (SPA, `ssr: false`) + `@bxshefby/b24ui-nuxt` (интерфейс) + `@bxshefby/b24jssdk` (REST из
 фрейма и с сервера) + Nitro (наш `/api`). Моделей за шпионом нет.
 
 **Один артефакт.** Один Nitro-сервер отдаёт и страницы, и `/api`. Проверено на сборке шаблона:
@@ -142,5 +142,5 @@ server/utils/      проверка фрейм-токена (frameAuth), SSRF-г
 
 SDK обновляет токен только на пути своих запросов. Токен уходит и на наш сервер, поэтому
 `useApi` перед запросом обновляет его, если жить ему меньше минуты
-(`app/utils/frameToken.ts`). Опция `keepAuthFresh` из документации b24jssdk в установленной
-версии 2.2.0 отсутствует — проверено по типам пакета.
+(`app/utils/frameToken.ts`). Опция `keepAuthFresh` есть в `@bxshefby/b24jssdk` 3.x
+(в 2.2.0 её не было), но не включена: свежесть токена для нашего сервера обеспечивает `useApi`.

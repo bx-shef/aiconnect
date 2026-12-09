@@ -1,16 +1,16 @@
 # Как делать страницы
 
-> Last reviewed: 2026-09-28
+> Last reviewed: 2026-12-09
 
 Правила интерфейса. Сжаты из эталона `client-bank-alfa-by` (`docs/PAGE_GUIDE.md`) под это
 приложение: у нас нет лендинга с брендовой темой — все рабочие страницы живут во фрейме портала.
 
 ## Компоненты — только b24ui
 
-- Интерфейс строится из `@bitrix24/b24ui-nuxt`: `B24Card`, `B24Button`, `B24FormField`,
+- Интерфейс строится из `@bxshefby/b24ui-nuxt`: `B24Card`, `B24Button`, `B24FormField`,
   `B24Input`, `B24InputNumber`, `B24Select`, `B24RadioGroup`, `B24Textarea`, `B24Tabs`,
   `B24Alert`, `B24Badge`, `B24Skeleton`. Имена и пропы — из документации
-  (`https://bitrix24.github.io/b24ui/llms.txt` → страница компонента), не по памяти.
+  (`https://b24-ui.bx-shef.by/llms.txt` → страница компонента), не по памяти.
 - Цвета — токены b24ui (`air-primary`, `air-secondary`, `air-primary-alert`, `air-primary-warning`,
   `air-primary-success`…) и CSS-переменные `--ui-color-*`, а не свои hex.
 - Оболочка — `app/layouts/default.vue`: `B24App` с локалью `ru` (тосты, модалки, подписи
