@@ -46,12 +46,17 @@ async function runInstall() {
   // Сначала — новое, потом снимаем старое: если регистрация упадёт, у приложения останется хотя
   // бы прежняя подписка на удаление.
   mark('events', 'run')
+  const unbindFailed: string[] = []
   const existing = await b24.call<unknown[]>('event.get')
   for (const ev of eventBindCalls(siteUrl, existing)) await b24.call(ev.method, ev.params)
   for (const stale of staleEventHandlers(siteUrl, existing)) {
-    await b24.call('event.unbind', stale).catch(() => undefined)
+    try {
+      await b24.call('event.unbind', stale)
+    } catch (e) {
+      unbindFailed.push(`${stale.event} → ${stale.handler}: ${e instanceof Error ? e.message : String(e)}`)
+    }
   }
-  mark('events', 'ok')
+  mark('events', unbindFailed.length ? 'warn' : 'ok', unbindFailed.length ? `Не удалось снять старые подписки (${unbindFailed.join('; ')}) — снимите их вручную или откройте установку ещё раз` : undefined)
 
   mark('finish', 'run')
   if (frame.isInstallMode) {

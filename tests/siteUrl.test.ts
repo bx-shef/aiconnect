@@ -20,6 +20,22 @@ describe('joinSiteUrl', () => {
   it('неабсолютный адрес сайта — исключение', () => {
     expect(() => joinSiteUrl('', '/api/z')).toThrow()
   })
+
+  it('путь, уводящий за пределы сайта, — исключение', () => {
+    expect(() => joinSiteUrl('https://h.example.com/p', '//evil.com/x')).toThrow()
+    expect(() => joinSiteUrl('https://h.example.com', '//evil.com/x')).toThrow()
+    expect(() => joinSiteUrl('https://h.example.com/p', 'https://evil.com/a')).toThrow()
+    expect(() => joinSiteUrl('https://h.example.com/p', '/../x')).toThrow()
+    expect(() => joinSiteUrl('https://h.example.com', '/a/../../x')).toThrow()
+  })
+
+  it('адрес сайта: только http(s), без логина и пароля', () => {
+    expect(() => joinSiteUrl('ftp://h.example.com', '/api/z')).toThrow()
+    expect(() => joinSiteUrl('javascript:alert(1)', '/api/z')).toThrow()
+    expect(() => joinSiteUrl('https://user:pass@h.example.com', '/api/z')).toThrow()
+    expect(() => joinSiteUrl('https://user@h.example.com', '/api/z')).toThrow()
+    expect(joinSiteUrl('http://localhost:3000', '/api/z').toString()).toBe('http://localhost:3000/api/z')
+  })
 })
 
 describe('siteUrlFallback', () => {
