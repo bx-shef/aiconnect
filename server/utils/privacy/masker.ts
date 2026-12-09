@@ -1,13 +1,18 @@
 // Hides personal data before a text goes to a model: one pass, every detector reports spans,
-// overlaps are settled by weight, the spans are replaced with tags [ИМЯ_1], [ТЕЛЕФОН_1]…
-// One value — one tag. The real values stay in the vault on our server.
+// overlaps are settled by weight, the spans are replaced with tags [ТЕЛЕФОН_1], [EMAIL_1]…
+// One value — one tag. Words of a name standing together ("Наталья Петрова") are one person and one
+// tag "Пользовательница-1" (person.ts): the model declines it, the name comes back in the same case.
+// The real values stay in the vault on our server.
 // This lowers the risk, it is not a guarantee: see the `limits` section of the shared vectors.
+// A port of shef.toolsai lib/privacy/masker.php and vault.php.
 
 import { KIND, WEIGHT } from './kinds'
 import type { Span } from './kinds'
-import { DETECTORS, notPerson } from './detectors'
+import { DETECTORS, notPerson, surnamesNear } from './detectors'
 import type { Detector } from './detectors'
-import { charLength, phpTrim, rx, matchAll } from './pattern'
+import { dictionaryBase } from './names'
+import { caseIn, caseMatch, female as guessFemale, label, labelIn, nominative, patronymic, PERSON_SOURCE, surnameLike } from './person'
+import { charLength, matchAll, phpTrim, rx, SPACE_CLASS } from './pattern'
 
 /** The text could not be processed: it must not be sent to a provider as is. */
 export class MaskError extends Error {
@@ -17,14 +22,19 @@ export class MaskError extends Error {
   }
 }
 
+const NAME_WORD_SPLIT = /[ -]/u
+
 /**
- * Tag table of one model request: "[ИМЯ_1]" → the real value. Lives in memory only.
- * Numbers go in order of appearance, so the same history yields the same tags on every request.
+ * Tag table of one model request: "[ТЕЛЕФОН_1]" → the real value, "Пользовательница-1" → the name in the
+ * nominative. Lives in memory only. One table for every message of the request: one person gets one tag in the
+ * whole conversation. Numbers go in order of appearance, so the same history yields the same tags on every request.
  */
 export class Vault {
   private readonly tags = new Map<string, string>()
   private readonly values = new Map<string, string>()
   private readonly counter = new Map<string, number>()
+  /** person tag → words, surnames, female */
+  private readonly people = new Map<string, { words: string[], surnames: string[], female: boolean }>()
   private readonly known = new Map<string, string>()
 
   /**
@@ -51,6 +61,54 @@ export class Vault {
       this.tags.set(id, tag)
       this.values.set(tag, value)
     }
+    return tag
+  }
+
+  /**
+   * The tag of a person: "Пользователь-N" or "Пользовательница-N"; the number is the request-wide name counter.
+   *
+   * One person — one tag where he is named differently: "Смирнова" and "Ольга Смирнова" (a shared surname, the
+   * words of one are a part of the words of the other, the same gender) get one tag, the table keeps the full
+   * name. A bare first name ("Ольга") is not attached to a full one: the client "Ольга" and the employee
+   * "Ольга Иванова" are different people. Two candidates fit — a new tag: no guessing.
+   *
+   * @param key the nominative name in lower case: one person — one tag
+   * @param value the nominative name as it comes back in an answer
+   * @param surnames words of the name (lower case, nominative) that are not dictionary names
+   */
+  person(key: string, value: string, female: boolean, surnames: string[] = []): string {
+    const id = KIND.NAME + '|' + key
+    const existing = this.tags.get(id)
+    if (existing !== undefined) return existing
+    const words = key.split(NAME_WORD_SPLIT)
+    const found = new Map<string, boolean>()
+    for (const [tag, known] of this.people) {
+      const shared = surnames.some(s => known.surnames.includes(s))
+      if (known.female === female && shared
+        && (words.every(w => known.words.includes(w)) || known.words.every(w => words.includes(w)))) {
+        found.set(tag, shared)
+      }
+    }
+    // Two fit ("Ольга Смирнова" to "Смирнова" and to "Ольга") — the one with the shared surname.
+    if (found.size > 1) {
+      for (const [tag, shared] of found) if (!shared) found.delete(tag)
+    }
+    const match = found.size === 1 ? [...found.keys()][0]! : null
+    if (match !== null) {
+      this.tags.set(id, match)
+      const known = this.people.get(match)!
+      if (words.length > known.words.length) {
+        this.people.set(match, { words, surnames: [...new Set([...known.surnames, ...surnames])], female })
+        this.values.set(match, value)
+      }
+      return match
+    }
+    const n = (this.counter.get(KIND.NAME) ?? 0) + 1
+    this.counter.set(KIND.NAME, n)
+    const tag = label(female, n)
+    this.tags.set(id, tag)
+    this.values.set(tag, value)
+    this.people.set(tag, { words, surnames, female })
     return tag
   }
 
@@ -95,6 +153,31 @@ function isWellFormed(text: string): boolean {
   return true
 }
 
+const DECODED_CHAR = /^[\p{L}\p{N} +@.\-()_]$/u
+const JSON_ESCAPE = /(?<!\\)((?:\\\\)*)\\u([0-9a-fA-F]{4})/g
+const HTML_ENTITY = /&#(?:([0-9]{1,7})|[xX]([0-9a-fA-F]{1,6}));/g
+
+function decodedChar(code: number, raw: string): string {
+  // Surrogates and code points beyond Unicode are not characters (mb_chr gives false in the canon).
+  if (code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) return raw
+  const c = String.fromCodePoint(code)
+  return DECODED_CHAR.test(c) ? c : raw
+}
+
+/**
+ * Records behind which the rules see no letters and digits: a letter as a JSON escape (backslash, "u", four hex digits), "&#1054;&#1083;" and
+ * "&#x41e;" (HTML), the non-breaking space "&nbsp;" and U+00A0. Only letters, digits, a space and "+@.-()_" are
+ * decoded: a quote or a backslash from a record would break the JSON it stood in.
+ */
+export function decode(text: string): string {
+  if (!text.includes('\\u') && !text.includes('&') && !text.includes('\u00A0')) return text
+  const out = text.replace(/\u00A0|&nbsp;/g, ' ')
+    // "\\u0041" is a backslash escaped by itself, not a record of a letter.
+    .replace(JSON_ESCAPE, (all: string, slashes: string, hex: string) => slashes + decodedChar(parseInt(hex, 16), all.slice(slashes.length)))
+  return out.replace(HTML_ENTITY, (all: string, dec: string | undefined, hex: string | undefined) =>
+    decodedChar(hex !== undefined && hex !== '' ? parseInt(hex, 16) : parseInt(dec!, 10), all))
+}
+
 function collect(text: string, detectors: Detector[]): Span[] {
   const all: Span[] = []
   for (const detect of detectors) {
@@ -122,9 +205,12 @@ function resolve(text: string, spans: Span[]): Span[] {
   return kept.sort((a, b) => a.start - b.start)
 }
 
+const SPACES = new RegExp(SPACE_CLASS + '+', 'gu')
+const LINE_BREAK = new RegExp(SPACE_CLASS + String.raw`*[\r\n\t\v\f]` + SPACE_CLASS + '*', 'gu')
+
 /** Value for the table: trimmed, a line break or a tab inside becomes one space (it would break JSON around a tag). */
 function tableValue(raw: string): string {
-  return phpTrim(raw).replace(/[\t\n\v\f\r\x85\u180E\p{Z}]*[\r\n\t\v\f][\t\n\v\f\r\x85\u180E\p{Z}]*/gu, ' ')
+  return phpTrim(raw).replace(LINE_BREAK, ' ')
 }
 
 const NAME_WORD = /^\p{L}{3,}$/u
@@ -140,19 +226,21 @@ function remember(text: string, spans: Span[], vault: Vault): void {
 const CAPITAL_NAME = /^\p{Lu}\p{Ll}+$/u
 const SURNAME_STEM = /^(\p{Lu}\p{Ll}+(?:ов|ев|ёв|ин|ын))(?:а|у|ым|ом|е|ой|ую|ых|ыми|ы)?$/u
 const ADJECTIVE_STEM = /^(\p{Lu}\p{Ll}+(?:ск|цк))(?:ий|ого|ому|им|ом|ая|ой|ую|ие|их|ими)$/u
+const escapeRx = (value: string): string => value.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')
 
 /**
  * The stem of an accepted word and its case endings: "Абдрахманова" → "Абдрахманов" + (а|у|ой…),
  * "Гульнара" → "Гульнар" + (а|ы|е|у|ой…), "Ким" → "Ким" + (|а|у|ом|е). A word that is not capitalised — as is.
  */
-function nameForms(word: string): [string, string] {
+export function wordForms(word: string): [string, string] {
   if (!CAPITAL_NAME.test(word)) return [word, '']
   const surname = SURNAME_STEM.exec(word)
   if (surname !== null) return [surname[1]!, '(?:а|у|ым|ом|е|ой|ую|ых|ыми|ы)?']
   const adjective = ADJECTIVE_STEM.exec(word)
   if (adjective !== null) return [adjective[1]!, '(?:ий|ого|ому|им|ом|ая|ой|ую|ие|их|ими)']
-  const stem = word.slice(0, -1)
-  const last = word.slice(-1)
+  const chars = Array.from(word)
+  const stem = chars.slice(0, -1).join('')
+  const last = chars[chars.length - 1]
   if (last === 'а' || last === 'я') return [stem, '(?:а|я|ы|и|е|у|ю|ой|ей)']
   if (last === 'й' || last === 'ь') return [stem, '(?:й|ь|я|ю|ем|ём|е|и)']
   return [word, '(?:а|у|ом|ем|е|ы)?']
@@ -160,8 +248,7 @@ function nameForms(word: string): [string, string] {
 
 /**
  * Words already taken as a name or a surname in this request — where the rules did not recognise them, in any
- * case: the card gave "Абдрахманова", the employee asked "что у Абдрахмановой". Every form has a tag of its own:
- * the value comes back in the case it stood in.
+ * case: the card gave "Абдрахманова", the employee asked "что у Абдрахмановой".
  */
 function known(text: string, vault: Vault): Span[] {
   const names = vault.names()
@@ -169,19 +256,124 @@ function known(text: string, vault: Vault): Span[] {
   const seen = new Set<string>()
   const alts: string[] = []
   for (const word of names.keys()) {
-    const [stem, endings] = nameForms(word)
-    const alt = stem + endings
+    const [stem, endings] = wordForms(word)
+    const alt = escapeRx(stem) + endings
     if (seen.has(alt)) continue
     seen.add(alt)
     alts.push(alt)
   }
   const out: Span[] = []
+  // In chunks: a pattern of thousands of words hits the size limit of PCRE in the canon.
   for (let i = 0; i < alts.length; i += 200) {
     const re = rx(String.raw`(?<![\p{L}\p{N}\[_])(?:` + alts.slice(i, i + 200).join('|') + String.raw`)(?![\p{L}\p{N}\]_])`)
     for (const m of matchAll(re, text)) {
+      // Every form has a tag of its own: the value comes back in the case it stood in.
       out.push({ start: m.index, end: m.index + m[0].length, kind: KIND.NAME, weight: WEIGHT[KIND.NAME], key: names.get(m[0]) ?? m[0].toLowerCase() })
     }
   }
+  return out
+}
+
+const learnedPatterns = new Map<string, RegExp | null>()
+
+/** A word accepted earlier in this request of which `word` is a form: "Гульнаре" → "Гульнара". */
+function learnedForm(word: string, vault: Vault): string | null {
+  for (const knownWord of vault.names().keys()) {
+    if (knownWord === word) continue
+    let re = learnedPatterns.get(knownWord)
+    if (re === undefined) {
+      const [stem, endings] = wordForms(knownWord)
+      re = endings === '' ? null : new RegExp('^' + escapeRx(stem) + endings + '$', 'u')
+      if (learnedPatterns.size > 10000) learnedPatterns.clear()
+      learnedPatterns.set(knownWord, re)
+    }
+    if (re !== null && re.test(word)) return knownWord
+  }
+  return null
+}
+
+interface Person { value: string, female: boolean, surnames: string[] }
+type Piece = { start: number, end: number, kind: string, span: Span, person?: undefined } | { start: number, end: number, kind: string, span?: undefined, person: Person }
+
+const GAP = /^(?:[ \t]+|-)$/u
+
+/**
+ * The name in the nominative for the given gender and its words that are not dictionary names (lower case) —
+ * to merge tags in the vault.
+ */
+function nominativeName(text: string, group: Span[], words: string[], bases: Array<string | null>, learned: Array<string | null>, isFemale: boolean): [string, string[]] {
+  const nominatives: string[] = []
+  const surnames: string[] = []
+  words.forEach((word, i) => {
+    let nom = nominative(word, bases[i]!, isFemale)
+    if (nom === word && learned[i] !== null) nom = nominative(learned[i]!, null, isFemale)
+    nominatives.push(nom)
+    // Tags are merged by a surname or a patronymic only: the rare name "Гульнара" is not a surname.
+    if (bases[i] === null && (surnameLike(nom) || patronymic(nom))) surnames.push(nom.toLowerCase())
+  })
+  // A space between the words; a double surname keeps its dash: "Петров-Водкин".
+  let value = nominatives[0]!
+  for (let i = 1; i < group.length; i++) {
+    value += (group[i]!.start === group[i - 1]!.end + 1 && text[group[i - 1]!.end] === '-' ? '-' : ' ') + nominatives[i]!
+  }
+  return [value, surnames]
+}
+
+/**
+ * Fragments to replace: words of a name in a row (spaces or a dash between them) are one person: the name in the
+ * nominative and the gender. The rest — as found. Ready-made tags of the text (key "tag:") are not names.
+ * A word outside the dictionary that the rules did not bring to the nominative ("Гульнаре") takes the form of a
+ * word accepted earlier in this request ("Гульнара" from a card field).
+ */
+function people(text: string, spans: Span[], vault: Vault): Piece[] {
+  const out: Piece[] = []
+  let group: Span[] = []
+  const flush = (): void => {
+    if (group.length === 0) return
+    const words = group.map(s => text.slice(s.start, s.end))
+    const bases = group.map(s => dictionaryBase(s.key))
+    const learned = words.map((word, i) => bases[i] === null ? learnedForm(word, vault) : null)
+    const first = group[0]!
+    const last = group[group.length - 1]!
+    const surface = text.slice(first.start, last.end)
+    const guess = guessFemale(words.map((w, i) => learned[i] ?? w), bases)
+    // The gender is checked by declining back: "Саше Петровой" is not "Саша Петров", though Саша is a male name.
+    // Neither gender gives the source string — the words stay as they stood: the name is not distorted.
+    let person: Person | null = null
+    for (const tryFemale of [guess, !guess]) {
+      const [candidate, candidateSurnames] = nominativeName(text, group, words, bases, learned, tryFemale)
+      if (caseMatch(candidate, tryFemale, surface) !== null) {
+        person = { value: candidate, female: tryFemale, surnames: candidateSurnames }
+        break
+      }
+    }
+    if (person === null) {
+      const surnames: string[] = []
+      words.forEach((word, i) => {
+        if (bases[i] === null && (surnameLike(word) || patronymic(word))) surnames.push(word.toLowerCase())
+      })
+      person = { value: phpTrim(surface).replace(SPACES, ' '), female: guess, surnames }
+    }
+    out.push({ start: first.start, end: last.end, kind: KIND.NAME, person })
+    group = []
+  }
+  for (const s of spans) {
+    const isName = s.kind === KIND.NAME && !s.key.startsWith('tag:')
+    const prev = group[group.length - 1]
+    // Two dictionary names in a row are two people: "Позвонил Иван Сергею".
+    const twoFirst = prev !== undefined && dictionaryBase(prev.key) !== null && dictionaryBase(s.key) !== null
+    if (isName && prev !== undefined && !twoFirst && GAP.test(text.slice(prev.end, s.start))) {
+      group.push(s)
+      continue
+    }
+    flush()
+    if (isName) {
+      group.push(s)
+      continue
+    }
+    out.push({ start: s.start, end: s.end, kind: s.kind, span: s })
+  }
+  flush()
   return out
 }
 
@@ -193,46 +385,82 @@ function known(text: string, vault: Vault): Span[] {
 export function learn(text: string, vault: Vault, detectors: Detector[] = DETECTORS): void {
   if (text === '') return
   if (!isWellFormed(text)) throw new MaskError('text is not well-formed Unicode')
-  remember(text, resolve(text, collect(text, detectors)), vault)
+  const decoded = decode(text)
+  remember(decoded, resolve(decoded, collect(decoded, detectors)), vault)
 }
 
-const TAG = /\[\p{Lu}+_\d+\]/gu
+const TAG = /\[\p{Lu}+_[0-9]+\]/gu
+const PERSON_TAG = rx(PERSON_SOURCE, 'g')
 
 function residual(masked: string, detectors: Detector[]): Record<string, number> {
-  const clean = masked.replace(TAG, ' ')
+  // A person tag — in any case: "Пользовательнице-1".
+  const clean = masked.replace(TAG, ' ').replace(PERSON_TAG, ' ')
   const left: Record<string, number> = {}
   for (const s of resolve(clean, collect(clean, detectors))) left[s.kind] = (left[s.kind] ?? 0) + 1
   return left
 }
 
+const HAS_SPACE_OR_DASH = new RegExp('[' + SPACE_CLASS.slice(1, -1) + '-]', 'u')
+
 /**
  * Replaces personal data in one text with tags. Synchronous: a large text holds the event loop for its whole
  * length (see docs/PRIVACY.md, "Размер текста") — the caller caps or chunks attachments.
  * @param vault shared tag table of the request; omitted — a fresh one for this text
+ * @param dataNames the text is an instruction (a system message: a prompt, a list of tags) and these are the keys
+ *   of the names from the data of the request: a single dictionary name not among them stays as is — "Алиса — VIP",
+ *   "Ирина-тур". A full name and a name from the conversation are hidden here too. null — the whole text is data
  * @param detectors the rules; the canonical set unless a test passes its own
  * @throws MaskError when the text is not well-formed Unicode
  */
-export function mask(text: string, vault: Vault = new Vault(), detectors: Detector[] = DETECTORS): MaskResult {
+export function mask(text: string, vault: Vault = new Vault(), dataNames: ReadonlySet<string> | null = null, detectors: Detector[] = DETECTORS): MaskResult {
   if (text === '') return { text: '', map: vault.map(), stats: {}, residual: {} }
   if (!isWellFormed(text)) throw new MaskError('text is not well-formed Unicode')
+  text = decode(text)
   const found = collect(text, detectors)
   let spans = resolve(text, found)
   remember(text, spans, vault)
-  const extra = known(text, vault)
-  if (extra.length > 0) spans = resolve(text, [...found, ...extra])
+  let extra = known(text, vault)
+  if (extra.length > 0) {
+    // A surname next to a name recognised by the request table: "Гульнара Ахметова".
+    extra = [...extra, ...surnamesNear(text, extra)]
+    spans = resolve(text, [...found, ...extra])
+  }
   const stats: Record<string, number> = {}
   const seen = new Set<string>()
   let out = ''
   let cursor = 0
-  for (const s of spans) {
-    const tag = vault.tag(s.kind, s.key, tableValue(text.slice(s.start, s.end)))
+  let kept = 0
+  for (const piece of people(text, spans, vault)) {
+    const person = piece.person
+    if (dataNames !== null && person !== undefined && !HAS_SPACE_OR_DASH.test(person.value)) {
+      const key = person.value.toLowerCase()
+      if (dictionaryBase(key) !== null && !dataNames.has(key)) {
+        kept++
+        continue
+      }
+    }
+    let tag = person === undefined
+      ? vault.tag(piece.span.kind, piece.span.key, tableValue(text.slice(piece.start, piece.end)))
+      : vault.person(person.value.toLowerCase(), person.value, person.female, person.surnames)
     if (!seen.has(tag)) {
       seen.add(tag)
-      stats[s.kind] = (stats[s.kind] ?? 0) + 1
+      stats[piece.kind] = (stats[piece.kind] ?? 0) + 1
     }
-    out += text.slice(cursor, s.start) + tag
-    cursor = s.end
+    if (person !== undefined) {
+      // The tag in the case of the name: "Позовите Пользовательницу-1".
+      const n = parseInt(tag.slice(tag.lastIndexOf('-') + 1), 10)
+      tag = labelIn(person.female, n, caseIn(person.value, person.female, text.slice(piece.start, piece.end)))
+    }
+    out += text.slice(cursor, piece.start) + tag
+    cursor = piece.end
   }
   out += text.slice(cursor)
-  return { text: out, map: vault.map(), stats, residual: spans.length === 0 ? {} : residual(out, detectors) }
+  const left = spans.length === 0 ? {} : residual(out, detectors)
+  // Names of an instruction left on purpose are not a hole.
+  const names = left[KIND.NAME]
+  if (kept > 0 && names !== undefined) {
+    const adjusted = Object.entries(left).map(([kind, count]): [string, number] => [kind, kind === KIND.NAME ? count - kept : count])
+    return { text: out, map: vault.map(), stats, residual: Object.fromEntries(adjusted.filter(([, count]) => count > 0)) }
+  }
+  return { text: out, map: vault.map(), stats, residual: left }
 }

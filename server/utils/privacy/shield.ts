@@ -6,8 +6,13 @@ import { learn, mask, MaskError, Vault } from './masker'
 import { StreamUnmasker, unmaskAnswer } from './unmasker'
 
 /** What the model is told about the tags. Added only when something was hidden. Same text in PHP and Go. */
-export const NOTE = 'Личные данные в тексте заменены метками вида [ИМЯ_1], [ТЕЛЕФОН_1], [АДРЕС_1], [EMAIL_1]. '
-  + 'Где в ответе нужно такое значение — ставь метку как есть: не меняй её, не склоняй и не угадывай, что за ней.'
+// The examples use "N", not a number: an example must not coincide with a real tag of the request.
+export const NOTE = 'Личные данные в тексте заменены метками. Люди — словами «Пользователь-N» (мужчина) и '
+  + '«Пользовательница-N» (женщина), где N — номер: склоняй их как обычные слова («передайте Пользовательнице-N»), номер '
+  + 'после дефиса не меняй. Телефоны, адреса, почта и номера — метками вида [ТЕЛЕФОН_N], [АДРЕС_N], [EMAIL_N]: ставь их как есть. '
+  + 'В поля имени, фамилии и отчества (NAME, LAST_NAME, SECOND_NAME) ставь метку человека целиком — нужная часть '
+  + 'подставится сама. Один человек может стоять под разными метками (полное имя и одно имя): разные номера не значат, '
+  + 'что имя перепутали, и род в метке угадан по имени — не ставь это в упрёк. Не угадывай, что за меткой.'
 
 export interface ChatMessage {
   role: string
@@ -16,6 +21,11 @@ export interface ChatMessage {
 }
 
 const rtrim = (value: string): string => value.replace(/[ \t\n\r\0\v]+$/, '')
+
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+
+/** A message is an instruction to the model (system, developer): a single name not from the data stays in it. */
+const instructions = (message: ChatMessage): boolean => message.role === 'system' || message.role === 'developer'
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -31,7 +41,10 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
  *
  * @throws MaskError content of a shape that is not known — it cannot be checked, so it must not be sent
  */
-function texts<T extends ChatMessage>(message: T, fn: (text: string) => string): T {
+function texts<T extends ChatMessage>(message: T, apply: (text: string) => string): T {
+  // A broken string (a lone surrogate: a cut field) becomes "?", not a refusal of the whole request — as mb_scrub
+  // in the canon: a provider would not take such a text anyway, the rest is masked as usual.
+  const fn = (text: string): string => apply(text.replace(LONE_SURROGATE, '?'))
   const out: ChatMessage = { ...message }
   const content: unknown = message.content
   if (typeof content === 'string') {
@@ -79,14 +92,19 @@ export class Shield {
       if (!isObject(message)) throw new MaskError('message is not an object')
     }
     // Names of the whole request first: a surname from a later message is hidden in an earlier one too.
-    for (const message of messages) {
+    // The data (the conversation) first, then the instructions (system messages: a prompt, a list of tags): a single
+    // name in an instruction that is not in the data stays as is — "Алиса — VIP".
+    const learnFrom = (message: T): void => {
       texts(message, (text) => {
         learn(text, this.vault)
         return text
       })
     }
+    for (const message of messages) if (!instructions(message)) learnFrom(message)
+    const dataNames = new Set(this.vault.names().values())
+    for (const message of messages) if (instructions(message)) learnFrom(message)
     const out = messages.map(message => texts(message, (text) => {
-      const result = mask(text, this.vault)
+      const result = mask(text, this.vault, instructions(message) ? dataNames : null)
       for (const [kind, count] of Object.entries(result.residual)) this.left[kind] = (this.left[kind] ?? 0) + count
       return result.text
     }))

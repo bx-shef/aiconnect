@@ -1,11 +1,14 @@
 // The detector patterns are written once, in PCRE dialect, and are the same text in PHP, Go and here.
 // JavaScript differs from PCRE in two ways that matter, both fixed by `rx()`:
-//  - `\s` in PHP's `/u` mode (PCRE with UCP) is the five ASCII controls, U+0085, U+180E and every Unicode
-//    separator (NBSP and narrow NBSP included); in JS it also matches U+FEFF, so the class is spelled out;
+//  - `\s` in PHP's `/u` mode is spelled out as the five ASCII controls and every Unicode separator
+//    (NBSP and narrow NBSP included) — the line-wide dialect (toolsai docs/private/agent/core.md); JS `\s`
+//    also matches U+FEFF;
 //  - digits are ASCII only: the PHP canon spells them `[0-9]`, which is what `\d` means in JS;
 //  - scoped modifiers `(?i:…)` are not available in the Node version we run.
 
-const SPACE = '\\t\\n\\v\\f\\r\\x85\\u180E\\p{Z}'
+const SPACE = '\\t\\n\\v\\f\\r\\p{Z}'
+/** The same class for patterns written directly in JS. */
+export const SPACE_CLASS = `[${SPACE}]`
 
 function isLetter(ch: string): boolean {
   return ch.toLowerCase() !== ch.toUpperCase()

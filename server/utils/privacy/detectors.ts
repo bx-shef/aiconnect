@@ -1,20 +1,20 @@
 // Detectors of personal data in Russian business text. A port of shef.toolsai lib/privacy
-// (emaildetector.php, longnumberdetector.php, phonedetector.php, addressdetector.php,
+// (tagdetector.php, emaildetector.php, longnumberdetector.php, phonedetector.php, addressdetector.php,
 // namedetector.php): the patterns are the same text, see pattern.ts for the dialect.
 // Detector order and the order of spans inside one detector are part of the contract: they
 // break ties between overlapping spans of equal weight and length.
 
-import { ANY_TAG_SOURCE, KIND, WEIGHT } from './kinds'
+import { KIND, TAG_SOURCE, WEIGHT } from './kinds'
 import type { Kind, Span } from './kinds'
-import { after, before, matchAll, rtrimChars, rx } from './pattern'
+import { AMBIGUOUS_NAMES, NAMES, nameForms, SPECIAL } from './names'
+import { after, before, matchAll, rtrimChars, rx, SPACE_CLASS } from './pattern'
 
 export type Detector = (text: string) => Span[]
 
-const ANY_TAG = rx(ANY_TAG_SOURCE)
-
 const lower = (value: string): string => value.toLowerCase()
-const digits = (value: string): string => value.replace(/\D/g, '')
-const noSpace = (value: string): string => value.replace(/[\t\n\v\f\r\x85\u180E\p{Z}]/gu, '')
+const digits = (value: string): string => value.replace(/[^0-9]/g, '')
+const SPACE_G = new RegExp(SPACE_CLASS, 'gu')
+const noSpace = (value: string): string => value.replace(SPACE_G, '')
 
 function span(start: number, value: string, kind: Kind, key: string, weight: number = WEIGHT[kind]): Span {
   return { start, end: start + value.length, kind, weight, key }
@@ -34,14 +34,16 @@ const detectEmail: Detector = (text) => {
 
 // ---------------------------------------------------------------- long numbers
 
-const IBAN = rx(String.raw`(?<![\p{L}\p{N}\[_])(?:BY|RU|UA|PL|LT|LV|KZ|DE)\d{2}(?:\s?[A-Z0-9]{4}){3,7}(?:\s?[A-Z0-9]{1,4})?(?![\p{L}\p{N}\]_])`)
-const TAXID = rx(String.raw`(?:УНП|ИНН|ОКПО)\s*[:№#]?\s*((?:\d[ ]?){8,11}\d)(?![\p{L}\p{N}])`)
-const PASSPORT_BY = rx(String.raw`(?<![\p{L}\p{N}\[_])[A-ZА-Я]{2}\s?\d{7}(?![\p{L}\p{N}\]_])`)
-const PASSPORT_RU = rx(String.raw`паспорт\p{L}*[^\d]{0,20}(\d{2}\s?\d{2}\s?\d{6})`, 'i')
+const IBAN = rx(String.raw`(?<![\p{L}\p{N}\[_])(?:BY|RU|UA|PL|LT|LV|KZ|DE)[0-9]{2}(?:\s?[A-Z0-9]{4}){3,7}(?:\s?[A-Z0-9]{1,4})?(?![\p{L}\p{N}\]_])`)
+const TAXID = rx(String.raw`(?:УНП|ИНН|ОКПО)\s*[:№#]?\s*((?:[0-9][ ]?){8,11}[0-9])(?![\p{L}\p{N}])`)
+const PASSPORT_BY = rx(String.raw`(?<![\p{L}\p{N}\[_])[A-ZА-Я]{2}\s?[0-9]{7}(?![\p{L}\p{N}\]_])`)
+const PASSPORT_RU = rx(String.raw`паспорт\p{L}*[^0-9]{0,20}([0-9]{2}\s?[0-9]{2}\s?[0-9]{6})`, 'i')
 // 12–21 digits, spaces and dashes allowed: a card, an account and other long numbers.
-const LONG_NUMBER = rx(String.raw`(?<![\p{L}\p{N}\[_])(?:\d[ \-]?){11,20}\d(?![\p{L}\p{N}\]_])`)
+const LONG_NUMBER = rx(String.raw`(?<![\p{L}\p{N}\[_])(?:[0-9][ \-]?){11,20}[0-9](?![\p{L}\p{N}\]_])`)
 /** The text right before a bare number in data: `"key":` or `"key": `. */
 const JSON_VALUE_BEFORE = /": ?$/
+/** A word before a long number after which the number belongs to a thing, not a person. An account and a contract are not here. */
+const NOT_PERSONAL = rx(String.raw`(?<!\p{L})(?:заказ\p{L}*|накладн\p{L}*|арт\p{L}*\.?|модел\p{L}*|позици\p{L}*|трек\p{L}*|отправлени\p{L}*|штрих-?код\p{L}*|ean|sku|gtin)(?:\s+номер)?\s*[:№#]?\s*$`, 'i')
 
 function luhn(value: string): boolean {
   let sum = 0
@@ -78,6 +80,8 @@ const detectLongNumber: Detector = (text) => {
     const isCard = d.length >= 13 && d.length <= 19 && luhn(d)
     // A bare number right after `":` in data is a field value (a timestamp, an ID): left alone unless it is a card number.
     if (!isCard && JSON_VALUE_BEFORE.test(before(text, m.index, 3))) continue
+    // An order, a waybill, a tracking number, an article, a barcode are not personal data; a card number is hidden here too.
+    if (!isCard && NOT_PERSONAL.test(before(text, m.index, 40))) continue
     out.push(span(m.index, m[0], isCard ? KIND.CARD : KIND.NUMBER, d))
   }
   return out
@@ -86,13 +90,17 @@ const detectLongNumber: Detector = (text) => {
 // ---------------------------------------------------------------- phones
 
 // A run of numbers on one line: a line break ends it — a number and a figure from the next line are different things.
-const PHONE_RUN = rx(String.raw`(?<![\p{L}\p{N}\[_.])\+?\(?\d+(?:(?:\)?[ \t\p{Zs}\-]+\(?|,[ \t\p{Zs}]+|\)|\()\d+){0,40}(?![\p{L}\p{N}\]_]|[.,]\d)`)
+const PHONE_RUN = rx(String.raw`(?<![\p{L}\p{N}\[_.])\+?\(?[0-9]+(?:(?:\)?[ \t\p{Zs}\-]+\(?|,[ \t\p{Zs}]+|\)|\()[0-9]+){0,40}(?![\p{L}\p{N}\]_]|[.,][0-9])`)
 /** A phone has at most 15 digits: a piece of a run is not grown beyond that, or a table of numbers takes long to parse. */
 const MAX_DIGITS = 15
 /** Mobile operators and Minsk: seven more digits must follow. */
 const BY_CODES = ['25', '29', '33', '44', '17']
 const BEFORE_STOP = rx(String.raw`(?:арт\p{L}*\.?|модел\p{L}*|код\p{L}*|заказ\p{L}*|накладн\p{L}*|счёт\p{L}*|счет\p{L}*|позици\p{L}*|№)(?:\s+номер)?\s*[:№#]?\s*$`, 'i')
+/** A word about a phone before a number: "тел.", "моб:", "номер", "звоните", "Viber". */
+const PHONE_CUE = rx(String.raw`(?<!\p{L})(?:тел\p{L}*\.?|моб\p{L}*\.?|номер\p{L}*|звон\p{L}*|позвон\p{L}*|набер\p{L}*|viber|вайбер|whatsapp|ватсап|telegram|телеграм)\s*[:№#]?\s*$`, 'i')
 const AFTER_STOP = rx(String.raw`^\s*(?:руб|byn|br(?![\p{L}\p{N}_])|р\.|usd|eur|\$|€|долл|евро|шт|кг|мм|см|%)`, 'i')
+/** Nine digits in one piece with an operator code ("291234567"): a phone only next to a word about a phone. */
+const SOLID_MOBILE = rx(String.raw`(?<![\p{L}\p{N}\[_.+\-])(?:25|29|33|44)[0-9]{7}(?![\p{L}\p{N}\]_]|[.,\-][0-9])`)
 
 /** Key "375291234567": "+375 29 123-45-67" and "80291234567" are one number. */
 function phoneKey(run: string): string {
@@ -103,13 +111,13 @@ function phoneKey(run: string): string {
   return d
 }
 
-const SEVEN_DASHED = /^\d{3}-\d{2}-\d{2}$/
+const SEVEN_DASHED = /^[0-9]{3}-[0-9]{2}-[0-9]{2}$/
 
 /** @param whole the run as a whole; a seven-digit number without a code is taken as a piece of a run only in the shape "123-45-67" */
 function isPhone(run: string, whole: boolean): boolean {
   const d = digits(run)
   const len = d.length
-  const groups = (run.match(/\d+/g) ?? []).map(g => g.length)
+  const groups = (run.match(/[0-9]+/g) ?? []).map(g => g.length)
   const shape = groups.join('-')
   if (run.startsWith('+')) {
     // A known country code fixes the length: "+375291234567 3 раза" is a number and a figure.
@@ -137,7 +145,7 @@ function isPhone(run: string, whole: boolean): boolean {
 function phonePieces(run: string): Array<[number, number]> {
   const whole = rtrimChars(run, ' \t,-(')
   if (isPhone(whole, true)) return [[0, whole.length]]
-  const groups = [...run.matchAll(/\d+/g)]
+  const groups = [...run.matchAll(/[0-9]+/g)]
   const out: Array<[number, number]> = []
   for (let i = 0; i < groups.length; i++) {
     let from = groups[i]!.index
@@ -173,6 +181,10 @@ const detectPhone: Detector = (text) => {
       out.push(span(start, piece, KIND.PHONE, phoneKey(piece)))
     }
   }
+  // Nine digits in one piece: without a word about a phone such a number is an article or a document number.
+  for (const m of matchAll(SOLID_MOBILE, text)) {
+    if (PHONE_CUE.test(before(text, m.index, 30))) out.push(span(m.index, m[0], KIND.PHONE, phoneKey(m[0])))
+  }
   return out
 }
 
@@ -182,15 +194,15 @@ const BOUND = String.raw`(?<![\p{L}\p{N}\[_])`
 const MARK = String.raw`(?i:улиц[аеуыи]|ул\.|проспект\p{L}*|пр-т\.?|переул\p{L}*|пер\.|бульвар\p{L}*|тракт\p{L}*|проезд\p{L}*|шоссе|площад[ьи]|микрорайон\p{L}*|мкр\.?|деревн[яеиюь]\p{L}*|дер\.|посёл\p{L}*|посел\p{L}*|пос\.|агрогород\p{L}*|аг\.)`
 /** A space inside a line: an address does not run over a line break. */
 const H = String.raw`[ \t\p{Zs}]`
-const HOUSE = String.raw`(?:[ \t\p{Zs},]*(?i:дом|д\.|корпус|корп\.|к\.|квартир\p{L}*|кв\.|подъезд\p{L}*|этаж\p{L}*)?[ \t\p{Zs}]*(?<!\d)\d+(?!\d|\.\d|%)\p{L}?(?:\/\d+)?(?![ \t\p{Zs}]*(?i:этаж|подъезд|год|лет|раз|шт|комнат)))`
+const HOUSE = String.raw`(?:[ \t\p{Zs},]*(?i:дом|д\.|корпус|корп\.|к\.|квартир\p{L}*|кв\.|подъезд\p{L}*|этаж\p{L}*)?[ \t\p{Zs}]*(?<![0-9])[0-9]+(?![0-9]|\.[0-9]|%)\p{L}?(?:\/[0-9]+)?(?![ \t\p{Zs}]*(?i:этаж|подъезд|год|лет|раз|шт|комнат)))`
 /** After "дом 5", "кв. 3" these words mean a term, a count or a quarter, not an address. */
 const NOT_HOUSE = String.raw`(?![ \t\p{Zs}]*(?i:год|лет|этаж|комнат|квартал|раз|месяц|недел|дн|шт|м2|кв\.?[ \t\p{Zs}]*м))`
 // A word of a street name: "Ленина", "Я." (a dot only after an initial: "ул. Ленина. 5 человек" is the end of a sentence).
-const STREET_WORD = String.raw`(?:\p{Lu}\p{L}?\.|[\p{Lu}\d][\p{L}\d\-]*(?![\p{L}\d\-]))`
-const ADDRESS_FULL = rx(BOUND + MARK + H + String.raw`+(?:\d+` + H + String.raw`+)?(?:\p{Lu}\p{L}?\.` + H + String.raw`*)?\p{Lu}[\p{L}\d\-]*(?![\p{L}\d\-])` + H + '*(?:' + STREET_WORD + H + '*){0,2}?' + HOUSE + String.raw`{0,4}(?=[\s,.!?;)]|$)`)
-const ADDRESS_HOUSE = rx(BOUND + String.raw`(?<!\d[ ])(?i:дом|квартир\p{L}*|кв\.)` + H + '*(?:номер' + H + String.raw`*)?\d{1,4}\p{L}?(?:\/\d+)?(?![\p{L}\p{N}\]_%])` + NOT_HOUSE)
-const ADDRESS_STREET_HOUSE = rx(BOUND + String.raw`\p{Lu}\p{Ll}{2,}` + H + String.raw`+(?i:д\.|дом)` + H + String.raw`*\d{1,4}\p{L}?(?:\/\d+)?(?:[ \t\p{Zs},]*(?i:кв\.|квартир\p{L}*)` + H + String.raw`*\d{1,4})?(?![\p{L}\p{N}\]_])` + NOT_HOUSE)
-const ADDRESS_WEAK = rx(BOUND + String.raw`(\p{Lu}\p{Ll}{2,}(?:ая|яя|ого|его|ова|ева|ёва|ина|ына|ской|цкой|ского|цкого|ной|ули))` + H + String.raw`+(\d{1,3}\p{L}?(?:\/\d{1,3})?)(?=` + H + String.raw`*(?:[.,;!?](?!\d)|(?![^\n])))`)
+const STREET_WORD = String.raw`(?:\p{Lu}\p{L}?\.|[\p{Lu}0-9][\p{L}0-9\-]*(?![\p{L}0-9\-]))`
+const ADDRESS_FULL = rx(BOUND + MARK + H + String.raw`+(?:[0-9]+` + H + String.raw`+)?(?:\p{Lu}\p{L}?\.` + H + String.raw`*)?\p{Lu}[\p{L}0-9\-]*(?![\p{L}0-9\-])` + H + '*(?:' + STREET_WORD + H + '*){0,2}?' + HOUSE + String.raw`{0,4}(?=[\s,.!?;)]|$)`)
+const ADDRESS_HOUSE = rx(BOUND + String.raw`(?<![0-9][ ])(?i:дом|квартир\p{L}*|кв\.)` + H + '*(?:номер' + H + String.raw`*)?[0-9]{1,4}\p{L}?(?:\/[0-9]+)?(?![\p{L}\p{N}\]_%])` + NOT_HOUSE)
+const ADDRESS_STREET_HOUSE = rx(BOUND + String.raw`\p{Lu}\p{Ll}{2,}` + H + String.raw`+(?i:д\.|дом)` + H + String.raw`*[0-9]{1,4}\p{L}?(?:\/[0-9]+)?(?:[ \t\p{Zs},]*(?i:кв\.|квартир\p{L}*)` + H + String.raw`*[0-9]{1,4})?(?![\p{L}\p{N}\]_])` + NOT_HOUSE)
+const ADDRESS_WEAK = rx(BOUND + String.raw`(\p{Lu}\p{Ll}{2,}(?:ая|яя|ого|его|ова|ева|ёва|ина|ына|ской|цкой|ского|цкого|ной|ули))` + H + String.raw`+([0-9]{1,3}\p{L}?(?:\/[0-9]{1,3})?)(?=` + H + String.raw`*(?:[.,;!?](?![0-9])|(?![^\n])))`)
 
 /** Capitalised words after which a number is not a house: brands, months, service words. */
 const NOT_STREET = new Set([
@@ -225,32 +237,11 @@ const detectAddress: Detector = (text) => {
 
 // ---------------------------------------------------------------- names
 
-const NAMES = ('Александр Алексей Анатолий Андрей Антон Аркадий Артём Артем Артур Богдан Борис Вадим Валентин Валерий Василий '
-  + 'Виктор Виталий Владимир Владислав Вячеслав Геннадий Георгий Глеб Григорий Даниил Данила Денис Дмитрий Евгений Егор Захар Иван '
-  + 'Игнат Игорь Илья Кирилл Константин Леонид Максим Матвей Михаил Назар Никита Николай Олег Павел Пётр Петр Руслан Семён Семен '
-  + 'Сергей Станислав Степан Тимофей Тимур Фёдор Федор Филипп Эдуард Юрий Ярослав Алесь Арсений Всеволод Яков Эрик Дима Саша Лёша '
-  + 'Леша Ваня Вова Володя Гена Гриша Женя Костя Коля Макс Миша Паша Петя Рома Серёжа Сережа Слава Стас Толя Федя Юра Ярик Андрюша '
-  + 'Александра Алина Алёна Алена Алеся Алиса Анастасия Ангелина Анжела Анна Антонина Арина Валентина Валерия Варвара Вероника '
-  + 'Виктория Виолетта Галина Дарья Диана Евгения Екатерина Елена Елизавета Жанна Зинаида Зоя Инна Ирина Карина Кристина Ксения '
-  + 'Лариса Лидия Лилия Людмила Маргарита Марина Мария Милана Наталья Наталия Нина Оксана Олеся Ольга Полина Раиса Регина Светлана '
-  + 'София Софья Стефания Таисия Тамара Татьяна Ульяна Элеонора Эльвира Юлия Яна Янина Ядвига Аня Варя Вика Галя Даша Ира Катя '
-  + 'Ксюша Лена Лиза Люда Маша Надя Наташа Оля Света Соня Таня Юля Ната Аля '
-  + 'Вера Надежда Любовь Роман Лев Марк Ян Мирон Кира Алла Ева').split(' ')
-
-/** Plain words that are also names: hidden only with a cue around. */
-const AMBIGUOUS = new Set(['Вера', 'Надежда', 'Любовь', 'Роман', 'Лев', 'Марк', 'Ян', 'Мирон', 'Кира', 'Алла', 'Ева', 'Дар', 'Слава', 'Стас', 'Макс', 'Рома', 'Саша'])
-
-const SPECIAL: Record<string, string> = {
-  Павел: 'Павл|Павел',
-  Пётр: 'Петр|Пётр',
-  Петр: 'Петр',
-  Лев: 'Льв|Лев',
-  Любовь: 'Любов|Любовь',
-  Илья: 'Ил(?:ья|ьи|ье|ью|ьёй|ьей)'
-}
+/** Plain words that the case-form pattern takes for a form of a name, while the name has no such form. */
+const NOT_NAME = new Set(['жена', 'жену', 'женой', 'жены'])
 
 const CUE = rx(String.raw`(?:зовут|это|клиент\p{L}*|менеджер\p{L}*|директор\p{L}*|бухгалтер\p{L}*|обращайтесь\s+к|передайте|попросите|спросите|здравствуйте|добрый\s+(?:день|вечер)|доброе\s+утро|уважаем\p{L}+|меня|мне)[,:]?\s+$`, 'i')
-const SURNAME = String.raw`\p{Lu}\p{Ll}+(?:ов|ев|ёв|ин|ын|ский|цкий|ской|цкой|енко|ук|юк|ич|ова|ева|ёва|ина|ына|ская|цкая)(?:а|у|ым|ом|е|ой|ую|ого|ому)?`
+const SURNAME = String.raw`\p{Lu}\p{Ll}+(?:ов|ев|ёв|ин|ын|ский|цкий|ской|цкой|енко|ук|юк|ич|ова|ева|ёва|ина|ына|ская|цкая|ск(?:ого|ому|им|ом|ую)|цк(?:ого|ому|им|ом|ую))(?:а|у|ым|ом|е|ой|ую|ого|ому)?`
 const PATRONYMIC = String.raw`\p{Lu}\p{Ll}+(?:ович|евич|ьич|ична|инична|овна|евна)(?:а|у|ем|ём|е|ы|ой)?`
 /** Plain words with a surname ending: next to a name they are not a surname. */
 const NOT_SURNAME = new Set(['один', 'одна', 'господин', 'гражданин', 'магазин', 'причина', 'половина', 'снова', 'основа', 'готов', 'готова', 'здоров', 'машина', 'картина'])
@@ -262,25 +253,13 @@ const NOT_PERSON = new Set(['имя', 'отчество', 'фамилия', 'ф�
 
 /** The word is a caption or a stub of a field, not a name: neither hidden nor remembered for the request. */
 export const notPerson = (word: string): boolean => NOT_PERSON.has(lower(word))
+const plain = (word: string): boolean => NOT_SURNAME.has(lower(word))
 
 const WORD_END = String.raw`(?![\p{L}\p{N}\]_])`
 
-/** Case forms of a name as one expression. */
-function forms(name: string): string {
-  const special = SPECIAL[name]
-  if (special !== undefined) {
-    if (special.includes('(?:')) return special
-    return '(?:' + special.split('|').map(stem => stem + '(?:а|у|ом|е|ы|и|ью|)').join('|') + ')'
-  }
-  if (/[ая]$/.test(name)) return name.slice(0, -1) + '(?:а|я|ы|и|е|у|ю|ой|ей|ою|ею)'
-  if (/[йь]$/.test(name)) return name.slice(0, -1) + '(?:й|ь|я|ю|ем|ём|е|и)'
-  return name + '(?:|а|у|ом|ем|е|ы)'
-}
-
-const UNIQUE_NAMES = [...new Set(NAMES)]
-const NAME_RE = rx(BOUND + '(?:' + UNIQUE_NAMES.map(forms).join('|') + ')' + WORD_END)
-const BASE_CANDIDATES = [...NAMES, ...Object.keys(SPECIAL)].map(name => ({ name, re: rx('^(?:' + forms(name) + ')$') }))
+const NAME_RE = rx(BOUND + '(?:' + [...new Set(NAMES)].map(nameForms).join('|') + ')' + WORD_END)
 const EXACT_NAMES = new Set(NAMES)
+const BASE_CANDIDATES = [...NAMES, ...Object.keys(SPECIAL)].map(name => ({ name, re: rx('^(?:' + nameForms(name) + ')$') }))
 const bases = new Map<string, string | null>()
 
 /** Dictionary form of a name for the key ("Натальи" → "Наталья"); null when unknown. */
@@ -291,8 +270,13 @@ function base(word: string): string | null {
       found = word
     } else {
       // A form that fits two names ("Валерию": Валерий and Валерия) has no base: two people must not share a tag.
-      const fits = new Set(BASE_CANDIDATES.filter(c => c.re.test(word)).map(c => c.name))
-      found = fits.size === 1 ? [...fits][0]! : null
+      // "Петр" and "Пётр" are one name.
+      const fits = new Map<string, string>()
+      for (const c of BASE_CANDIDATES) {
+        const id = c.name.replace(/ё/g, 'е')
+        if (!fits.has(id) && c.re.test(word)) fits.set(id, c.name)
+      }
+      found = fits.size === 1 ? [...fits.values()][0]! : null
     }
     bases.set(word, found)
   }
@@ -302,6 +286,7 @@ function base(word: string): string | null {
 const AFTER_SURNAME_OR_PATRONYMIC = rx(String.raw`^\s+(?:` + SURNAME + '|' + PATRONYMIC + ')')
 const SURNAME_BEFORE = rx('(?:' + SURNAME + String.raw`)\s+$`)
 const PATRONYMIC_RE = rx(BOUND + PATRONYMIC + WORD_END)
+const WORD_BEFORE_PATRONYMIC = rx(BOUND + String.raw`(\p{Lu}\p{Ll}+)\s+$`, 'd')
 const SURNAME_WORD = rx(String.raw`(?i:фамили[яиюей]\p{L}*)[\s:,—\-]+(\p{Lu}\p{Ll}+)`)
 const CARD_FIELD = rx(BOUND + String.raw`(?i:имя|отчество|фамилия|фио|ф\.и\.о\.)\s*[:—\-]\s*((?:\p{Lu}\p{Ll}+\s+){0,2}\p{Lu}\p{Ll}+)`)
 const CAPITAL_WORD = rx(String.raw`\p{Lu}\p{Ll}+`)
@@ -319,8 +304,10 @@ const detectName: Detector = (text) => {
 
   for (const m of matchAll(NAME_RE, text)) {
     const word = m[0]
+    // "Жена", "Жену" are words, not forms of "Женя" (the name has no such forms).
+    if (NOT_NAME.has(lower(word))) continue
     const b = base(word)
-    if (b !== null && AMBIGUOUS.has(b)) {
+    if (b !== null && AMBIGUOUS_NAMES.has(b)) {
       pending.push({ word, pos: m.index, base: b })
       continue
     }
@@ -336,27 +323,30 @@ const detectName: Detector = (text) => {
       out.push(span(p.pos, p.word, KIND.NAME, lower(p.base), w))
     }
   }
+  // Patronymics and "фамилия X".
   for (const m of matchAll(PATRONYMIC_RE, text)) {
     out.push(span(m.index, m[0], KIND.NAME, lower(m[0]), w))
+    // A capitalised word right before a patronymic is a first name, even outside the dictionary: "Гульнара Ринатовна".
+    const prefix = before(text, m.index, 40)
+    const prev = WORD_BEFORE_PATRONYMIC.exec(prefix)
+    if (prev !== null && !notPerson(prev[1]!) && !plain(prev[1]!)) {
+      const q = m.index - prefix.length + prev.indices![1]![0]
+      out.push(span(q, prev[1]!, KIND.NAME, lower(base(prev[1]!) ?? prev[1]!), w))
+    }
   }
   for (const m of matchAll(SURNAME_WORD, text)) {
     if (notPerson(m[1]!)) continue
     out.push(span(m.indices![1]![0], m[1]!, KIND.NAME, lower(m[1]!), w))
   }
   // Card fields: "Имя: Гульнара", "ФИО: Абдрахманова Гульнара Ринатовна" — up to three capitalised words.
-  for (const m of matchAll(CARD_FIELD, text)) {
-    const start = m.indices![1]![0]
-    for (const word of matchAll(CAPITAL_WORD, m[1]!)) {
-      if (notPerson(word[0])) continue
-      out.push(span(start + word.index, word[0], KIND.NAME, lower(base(word[0]) ?? word[0]), w))
-    }
-  }
   // Data fields: "LAST_NAME":"Абдрахманова", "lastName": "Петров", "fullName":"Анна Ким" — up to three capitalised words.
-  for (const m of matchAll(DATA_FIELD, text)) {
-    const start = m.indices![1]![0]
-    for (const word of matchAll(CAPITAL_WORD, m[1]!)) {
-      if (notPerson(word[0])) continue
-      out.push(span(start + word.index, word[0], KIND.NAME, lower(base(word[0]) ?? word[0]), w))
+  for (const re of [CARD_FIELD, DATA_FIELD]) {
+    for (const m of matchAll(re, text)) {
+      const start = m.indices![1]![0]
+      for (const word of matchAll(CAPITAL_WORD, m[1]!)) {
+        if (notPerson(word[0])) continue
+        out.push(span(start + word.index, word[0], KIND.NAME, lower(base(word[0]) ?? word[0]), w))
+      }
     }
   }
   // "NAME" next to a non-empty surname or patronymic field of the same record is a name even when it is not in the dictionary.
@@ -367,15 +357,25 @@ const detectName: Detector = (text) => {
     }
   }
   // A surname next to an accepted name.
-  for (const name of [...out]) {
+  return [...out, ...surnamesNear(text, out)]
+}
+
+/**
+ * Surnames next to accepted names: "Иван Петров", "Петрова Анна". The masker calls it for names recognised by
+ * the request table too ("Гульнара" from a card field, then "Гульнара Ахметова" in another message).
+ */
+export function surnamesNear(text: string, names: Span[]): Span[] {
+  const out: Span[] = []
+  const w = WEIGHT[KIND.NAME]
+  for (const name of names) {
     const suffix = after(text, name.end, 60)
     const next = SURNAME_AFTER_NAME.exec(suffix)
-    if (next !== null && !NOT_SURNAME.has(lower(next[1]!))) {
+    if (next !== null && !plain(next[1]!)) {
       out.push(span(name.end + next.indices![1]![0], next[1]!, KIND.NAME, lower(next[1]!), w))
     }
     const prefix = before(text, name.start, 60)
     const prev = SURNAME_BEFORE_NAME.exec(prefix)
-    if (prev !== null && !NOT_SURNAME.has(lower(prev[1]!))) {
+    if (prev !== null && !plain(prev[1]!)) {
       out.push(span(name.start - prefix.length + prev.indices![1]![0], prev[1]!, KIND.NAME, lower(prev[1]!), w))
     }
   }
@@ -384,14 +384,20 @@ const detectName: Detector = (text) => {
 
 // ---------------------------------------------------------------- ready-made tags
 
+const TAG = rx(TAG_SOURCE)
+
 /**
- * Tags already present in the source text ("[ИМЯ_1]", "[телефон 2]", "EMAIL_1") — what the restore step would
- * take for ours. Such a fragment gets a tag of its own (the value is the fragment itself), otherwise a tag typed
- * by a person or stored in CRM would turn into somebody else's value in the answer.
+ * Tags already present in the source text ("[ИМЯ_1]", "[телефон 2]", "EMAIL_1", "Пользователю-3") — what the
+ * restore step would take for ours. Such a fragment gets a tag of its own (the value is the fragment itself),
+ * otherwise a tag typed by a person or stored in CRM would turn into somebody else's value in the answer.
+ * A person tag in the source is hidden as a number: it comes back as the same word, not as a stranger's name.
  */
 const detectTag: Detector = (text) => {
-  if (!text.includes('_') && !text.includes('[')) return []
-  return matchAll(ANY_TAG, text).map(m => span(m.index, m[0], (m[1] ?? m[3]!).toUpperCase() as Kind, 'tag:' + m[0], 100))
+  if (!text.includes('_') && !text.includes('[') && !text.includes('-')) return []
+  return matchAll(TAG, text).map((m) => {
+    const kind = m[5] !== undefined && m[5] !== '' ? KIND.NUMBER : (m[1] ?? m[3]!).toUpperCase() as Kind
+    return span(m.index, m[0], kind, 'tag:' + m[0], 100)
+  })
 }
 
 /** Canonical detector order. */
