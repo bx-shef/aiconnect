@@ -205,3 +205,16 @@ describe('реквизиты приложения — по домену порт
     expect(events).not.toMatch(/oauthCredsFromEnv/)
   })
 })
+
+describe('адреса для портала — с подпутём приложения (#34)', () => {
+  it('обработчик событий и completions_url строятся через joinSiteUrl, не через new URL с корневым путём', () => {
+    const install = readFileSync(join(ROOT, 'app/utils/install.ts'), 'utf8')
+    const spy = readFileSync(join(ROOT, 'server/api/spy.get.ts'), 'utf8')
+    expect(install).toMatch(/joinSiteUrl\(siteUrl, path\)/)
+    expect(spy).toMatch(/joinSiteUrl\(siteUrl, `\/api\/engine\//)
+    const page = readFileSync(join(ROOT, 'app/pages/install.vue'), 'utf8')
+    expect(page).toMatch(/siteUrlFallback\(/)
+    expect(spy).toMatch(/siteUrlFallback\(/)
+    for (const src of [install, spy]) expect(src).not.toMatch(/new URL\([^)]*,\s*siteUrl\)/)
+  })
+})

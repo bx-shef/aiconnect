@@ -1,6 +1,7 @@
 // GET /api/spy — the protocol spy for the portal admin: completions_url per category, the answer
 // mode and the captured requests. Admin only: captures hold fragments of portal users' prompts.
 
+import { joinSiteUrl, siteUrlFallback } from '#shared/utils/siteUrl'
 import { loadEncKey } from '../utils/secretCrypto'
 import { ENGINE_CATEGORIES, getSpyMode, listCaptures, portalSegment, spyAccessError, spyCode, spyName } from '../utils/spy'
 import { getScenario, journalSummary, spyFullEnabled } from '../utils/spyJournal'
@@ -12,7 +13,8 @@ export default defineEventHandler(async (event) => {
   // The page explains "off" instead of showing an error; a non-admin gets 403.
   if (denied?.reason === 'off') return { enabled: false, full: false, engines: [], mode: 'error', scenario: '', journal: null, captures: [] }
   if (denied) throw createError({ statusCode: denied.status, statusMessage: denied.message })
-  const siteUrl = useRuntimeConfig().public.siteUrl || getRequestURL(event).origin
+  const config = useRuntimeConfig(event)
+  const siteUrl = config.public.siteUrl || siteUrlFallback(getRequestURL(event).origin, config.app.baseURL)
   const segment = portalSegment(user.portal.memberId, loadEncKey())
   const kv = portalStore()
   const full = spyFullEnabled()
@@ -23,7 +25,7 @@ export default defineEventHandler(async (event) => {
       category,
       code: spyCode(category),
       name: spyName(category),
-      completionsUrl: new URL(`/api/engine/${segment}/${category}`, siteUrl).toString()
+      completionsUrl: joinSiteUrl(siteUrl, `/api/engine/${segment}/${category}`).toString()
     })),
     mode: await getSpyMode(kv, user.portal.memberId),
     scenario: await getScenario(kv, user.portal.memberId),

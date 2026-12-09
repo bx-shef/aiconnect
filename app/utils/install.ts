@@ -2,14 +2,16 @@
 // вызовов проверяются тестом, а сама страница (pages/install.vue) лишь исполняет их.
 
 import { B24_REQUIRED_SCOPES, BOUND_EVENTS, EVENTS_HANDLER_PATH } from '~/config/b24'
+import { joinSiteUrl } from '#shared/utils/siteUrl'
 
 /**
  * Адрес обработчика, пригодный для event.bind: только абсолютный https.
  * Относительный Битрикс24 не примет, а http отвергнет браузер во фрейме портала.
+ * Путь `siteUrl` (подпуть приложения) сохраняется.
  */
 export function absoluteHandler(siteUrl: string, path: string): string | null {
   try {
-    const url = new URL(path, siteUrl)
+    const url = joinSiteUrl(siteUrl, path)
     return url.protocol === 'https:' ? url.toString() : null
   } catch {
     return null
