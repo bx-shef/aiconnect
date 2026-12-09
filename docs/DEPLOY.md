@@ -217,7 +217,8 @@ make build-local                   # локальная проверка: то �
 | Переменная | Зачем | Без неё |
 |---|---|---|
 | `DOMAIN` (прод) | домен для nginx-proxy и сертификата; из него `docker-compose.prod.yml` собирает `NUXT_PUBLIC_SITE_URL` | compose не поднимется |
-| `NUXT_PUBLIC_SITE_URL` | адрес для обработчика событий; в проде задаётся из `DOMAIN` | установка возьмёт адрес из браузера |
+| `NUXT_PUBLIC_SITE_URL` | адрес для обработчика событий и `completions_url`; под подпутём — с ним, без слэша на конце (`https://<хост>/aiconnect-ai`); в проде задаётся из `DOMAIN` | установка и шпион возьмут адрес запроса и `NUXT_APP_BASE_URL` |
+| `NUXT_APP_BASE_URL` | подпуть, под которым приложение отдаёт страницы, `/_nuxt` и `/api` (`/aiconnect-ai/`; со слэшем на конце); только для экземпляра под подпутём, например стенда | приложение живёт в корне домена |
 | `B24_CLIENT_ID`, `B24_CLIENT_SECRET` | сверка установки и обновление токена установщика | установка **не сохраняется** (`docs/B24_EVENTS.md`) — сервер не узнаёт порталы |
 | `B24_TOKEN_ENC_KEY` | шифрование токенов установки — access и refresh (`openssl rand -hex 32`) | установка падает с `500` |
 | `B24_APP_CODE` | принимать фрейм-токены только своего приложения; код показывает администратору главная страница приложения, пока переменная не задана | **`503` на все запросы из фрейма** к нашему API |
@@ -324,7 +325,7 @@ HTTPS обычно даёт обратный прокси перед конте�
    («Обновить»); в `make logs` — строки `[engine] <member_id> <категория> <размер>B keys=…`
    (`scenario=…`, `full` — если заданы), без текстов.
    **Полный текст** — `B24_SPY_FULL=1` в `.env`, затем `make prod-up`; на странице шпиона
-   «Полный текст: вкл». ⚠ Отдельного стенда сейчас нет: сервер `aiconnect.bx-shef.by` один, и
+   «Полный текст: вкл». ⚠ Для облачных порталов отдельного экземпляра нет (стенд под подпутём — только для коробки): сервер `aiconnect.bx-shef.by` один, и
    флаг включает журнал на нём — защита только список `B24_SPY_PORTALS`, держите в нём **только
    свои тестовые порталы**. Журнал лежит в томе `portals`; в `make backup` он **не попадает** (в нём
    тексты открытым текстом, восстанавливать его незачем). Тела больше 1 МБ режет прокси
@@ -353,24 +354,50 @@ HTTPS обычно даёт обратный прокси перед конте�
 
 ### Коробка-стенд (bx-shef/toolsai-stand)
 
-На стенде ещё не проверено — первый прогон покажет.
+Стенд — **отдельный экземпляр** AI Connect, а не боевой `aiconnect.bx-shef.by`: он поднимается
+рядом с коробкой (`./stand.sh aiconnect-app` в toolsai-stand) и живёт под подпутём
+`https://stand.bx-shef.by/aiconnect-ai`. Прогон на стенде (bx-shef/toolsai-stand#219): страницы,
+`/_nuxt` и `/api` отвечают под подпутём, установка пришла (`[b24-events] install`), подписки
+`ONAPPINSTALL` / `ONAPPUNINSTALL` оформлены, права `ai_admin`, `user_brief` выданы, движки
+`text` и `audio` зарегистрированы ядром коробки и присылают запросы (`[engine] …`), шпион
+отвечает «тестовым ответом» на `callbackUrl`. **Не проверено:** открытие приложения во фрейме
+портала, движки в «Настройках ИИ» и страница шпиона — руками в браузере; холодный первый прогон
+`./stand.sh aiconnect-app`.
+
+**Подпуть.** Экземпляру задают два значения (в toolsai-stand — в `docker-compose.yml`):
+`NUXT_APP_BASE_URL=/aiconnect-ai/` (Nuxt отдаёт страницы, `/_nuxt` и `/api` под префиксом) и
+`NUXT_PUBLIC_SITE_URL=https://stand.bx-shef.by/aiconnect-ai` (**с подпутём, без слэша на конце**).
+Из `NUXT_PUBLIC_SITE_URL` приложение строит адреса, которые отдаёт порталу: обработчик событий
+(`<адрес>/api/b24/events`, `event.bind`) и `completions_url` движков
+(`<адрес>/api/engine/<портал>/<категория>`); подпуть в них сохраняется
+(`shared/utils/siteUrl.ts`, bx-shef/aiconnect#34). Если `NUXT_PUBLIC_SITE_URL` не задан,
+берутся адрес запроса и `NUXT_APP_BASE_URL`. Образ без этой правки теряет подпуть в обоих адресах:
+стенд обходился корневыми маршрутами reverse-proxy (`/api/b24/events`, `/api/engine/*`), с правкой
+они не нужны. Подписки, оформленные старым образом (без подпути), установка снимет
+(`event.unbind`) при открытии `/install` — см. «Смена адреса сервера».
 
 1. Стенд виден снаружи по https (`./stand.sh public`, адрес CloudPub) и зарегистрирован в облаке
    Битрикс24 (OAuth коробки идёт через `oauth.bitrix.info`).
-2. На стенде — локальное приложение («Разработчикам» → «Другое» → «Локальное приложение»): путь
-   обработчика `https://aiconnect.bx-shef.by/app`, установки — `/install`, права `ai_admin`,
-   `user_brief`, `telephony`, `crm`. Код приложения (`local.…`), `client_id` и `client_secret` — в
-   `.env` сервера одной строкой: `B24_SPY_BOX_APP=<хост стенда> <client_id> <client_secret> <код>`;
-   хост стенда (без схемы и порта) — в `B24_SELFHOSTED_HOSTS` и в `B24_SPY_PORTALS`. Затем
-   `make prod-up`; в `make health` — `spyBox: on` (`invalid` — причина в `make logs`, строка
-   `[spy-box]`), и установка. Сервер у нас один, он же боевой: после прогонов строку
-   `B24_SPY_BOX_APP` и хост стенда из обоих списков убрать, `make prod-up`.
+2. На стенде — локальное приложение («Разработчикам» → «Другое» → «Локальное приложение»); на
+   стенде его заводит `./stand.sh aiconnect-app`, вручную: путь обработчика
+   `https://stand.bx-shef.by/aiconnect-ai/app`, установки — `/aiconnect-ai/install`, права
+   `ai_admin`, `user_brief` (для тестовых звонков шпиона — ещё `telephony`, `crm`). Код
+   приложения (`local.…`), `client_id` и `client_secret` — в окружении экземпляра одной строкой:
+   `B24_SPY_BOX_APP=<хост стенда> <client_id> <client_secret> <код>`; хост стенда (без схемы и
+   порта) — в `B24_SELFHOSTED_HOSTS` и в `B24_SPY_PORTALS`. После правки окружения — перезапуск
+   экземпляра; в `GET <адрес>/api/health` — `spyBox: on` (`invalid` — причина в журнале, строка
+   `[spy-box]`). У отдельного экземпляра боевой сервер не трогается; если же стенд подключают к
+   боевому серверу, после прогонов строку `B24_SPY_BOX_APP` и хост стенда из обоих списков
+   убрать (`make prod-up`).
 3. Движки: на коробке нет REST `ai.engine.register`, кнопка «Зарегистрировать все» не сработает.
-   Адреса — на странице шпиона, «Адреса completions_url» (не публиковать: по адресу можно слать
-   запросы в шпион этого портала); регистрация — в контейнере стенда. Имя сервиса `portal` и
-   корень `/var/www/html` — из bx-shef/toolsai-stand (`docker-compose.yml`):
+   `./stand.sh aiconnect-app` регистрирует их ядром коробки сам. Вручную: адреса — на странице
+   шпиона, «Адреса completions_url» (не публиковать: по адресу можно слать запросы в шпион этого
+   портала; под подпутём они вида `https://stand.bx-shef.by/aiconnect-ai/api/engine/…`).
+   Выполнять **от `www-data`** (`-u www-data`): от root PHP создаст в `upload/`, `bitrix/cache`
+   и `bitrix/managed_cache` файлы, которые потом не сможет менять веб-сервер. Имя сервиса
+   `portal` и корень `/var/www/html` — из bx-shef/toolsai-stand (`docker-compose.yml`):
    ```bash
-   docker compose exec portal php -r '
+   docker compose exec -u www-data portal php -r '
      $_SERVER["DOCUMENT_ROOT"] = "/var/www/html";
      require "/var/www/html/bitrix/modules/main/include/prolog_before.php";
      \Bitrix\Main\Loader::includeModule("ai");

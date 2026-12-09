@@ -10,7 +10,7 @@
 ## Подписки
 
 Оформляет страница установки (`app/pages/install.vue`) методом `event.bind` **до**
-`installFinish` — иначе `ONAPPINSTALL` не придёт. Адрес — `<NUXT_PUBLIC_SITE_URL>/api/b24/events`.
+`installFinish` — иначе `ONAPPINSTALL` не придёт. Адрес — `<NUXT_PUBLIC_SITE_URL>/api/b24/events`; подпуть из `NUXT_PUBLIC_SITE_URL` (стенд: `https://stand.bx-shef.by/aiconnect-ai`) сохраняется.
 
 | Событие | Что делаем |
 |---|---|

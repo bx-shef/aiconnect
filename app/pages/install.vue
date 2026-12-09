@@ -36,7 +36,7 @@ async function runInstall() {
   const frame = b24.getOrThrow()
   frame.parent.setTitle('Установка приложения')
   // Адрес приложения нужен абсолютный. В разработке берём текущий, в бою — из конфигурации.
-  const siteUrl = config.public.siteUrl || window.location.origin
+  const siteUrl = config.public.siteUrl || siteUrlFallback(window.location.origin, config.app.baseURL)
 
   mark('scope', 'run')
   const granted = await b24.call<string[]>('scope')
