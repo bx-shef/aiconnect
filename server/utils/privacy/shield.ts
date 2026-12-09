@@ -104,15 +104,20 @@ const LONG_DIGITS = /[0-9]{7,}/g
 const HEX_DIGITS: Record<string, string> = { 0: 'g', 1: 'h', 2: 'i', 3: 'j', 4: 'k', 5: 'l', 6: 'm', 7: 'n', 8: 'o', 9: 'p' }
 
 /**
- * A service token value: what the rules find in it is masked (then it is no token any more); a run of seven and more
- * digits ("call_375291234567") is replaced with letters — an HMAC of the value on the key of this request: one value
- * gives one replacement in every message (a tool call and its answer stay linked), and the number cannot be guessed
- * back from it. The replacement is not restored in the answer: it is a service code, not a text for a person.
+ * A service token value. The rules found something in it — the whole value is replaced; a run of seven and more
+ * digits ("call_375291234567") — the run is replaced. The replacement (surrogate()) stays a token (an Anthropic id
+ * takes only ^[a-zA-Z0-9_-]+$, a tag "[ТЕЛЕФОН_1]" does not fit there), one value gives one replacement in every
+ * message (a tool call and its answer stay linked), and the value cannot be guessed back from it. The replacement is
+ * not restored in the answer: it is a service code, not a text for a person.
  */
 function token(item: string, ctx: Ctx): string {
-  const masked = ctx.fn(item)
-  if (masked !== item) return masked
-  return item.replace(LONG_DIGITS, digits => 'n' + createHmac('sha256', ctx.salt).update(digits).digest('hex').slice(0, 12).replace(/[0-9]/g, d => HEX_DIGITS[d]!))
+  if (ctx.fn(item) !== item) return surrogate(item, ctx.salt)
+  return item.replace(LONG_DIGITS, digits => surrogate(digits, ctx.salt))
+}
+
+/** The token replacement of a value: "n" and 12 hex characters of an HMAC on the key of the request, digits as letters g-p. */
+function surrogate(value: string, salt: Buffer): string {
+  return 'n' + createHmac('sha256', salt).update(value).digest('hex').slice(0, 12).replace(/[0-9]/g, d => HEX_DIGITS[d]!)
 }
 
 /**

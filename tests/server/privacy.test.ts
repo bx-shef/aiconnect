@@ -15,7 +15,7 @@ import { matchAll, rx, translate } from '../../server/utils/privacy/pattern'
 // `php tools/privacy-vectors.php --update`); the file is copied here byte for byte.
 // The hash below is the hash of the canonical file: a local edit of the copy turns this test red,
 // a new canonical file means updating the port until every case passes and then the hash.
-const VECTORS_SHA256 = 'cbaaf9a70959b73fdd06ef835f5c7081476262b93cdcb8e760df4752eb58ab56'
+const VECTORS_SHA256 = '928e3d3c15a8e2b7cf639ab521cd30d1e0c1a5f83917058002a4d8f645cdc9a6'
 
 interface MaskCase { name: string, text: string, masked: string, map: Record<string, string>, stats: Record<string, number>, residual: Record<string, number> }
 interface UnmaskCase { name: string, text: string, map: Record<string, string>, json?: boolean, restored: string }
@@ -29,7 +29,7 @@ const vectors = JSON.parse(raw.toString('utf8')) as Vectors
 describe('privacy: shared vectors', () => {
   it('the fixture is the canonical file', () => {
     expect(createHash('sha256').update(raw).digest('hex')).toBe(VECTORS_SHA256)
-    expect(vectors.version).toBe(5)
+    expect(vectors.version).toBe(6)
     // Exact sizes: a section that silently lost its cases would leave the run green.
     const sizes = Object.fromEntries((['mask', 'limits', 'unmask', 'answer', 'stream', 'messages'] as const).map(k => [k, vectors[k].length]))
     expect(sizes).toEqual({ mask: 113, limits: 7, unmask: 16, answer: 6, stream: 10, messages: 15 })
@@ -341,13 +341,18 @@ describe('privacy: what the vectors mean', () => {
       expect(one({ type: 'image_url', image_url: { url: 'https://cdn.example.com/a/+375%2029%20123-45-67/b' } }).image_url.url).toBe('https://cdn.example.com/a/%5B%D0%A2%D0%95%D0%9B%D0%95%D0%A4%D0%9E%D0%9D_1%5D/b')
     })
 
-    it('a service token: what the rules find is masked; 7+ digits in a row become letters, the same in the call and the answer', () => {
+    it('a service token: with a finding of the rules it is replaced whole; 7+ digits in a row become letters, the same in the call and the answer', () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const tok = new Shield().mask<any>([{ role: 'user', name: '8-029-123-45-67', content: 'ок' },
         { role: 'assistant', content: null, tool_calls: [{ id: 'call_80291234567', type: 'function', function: { name: 'crm_find', arguments: '{}' } }] },
         { role: 'tool', tool_call_id: 'call_80291234567', content: 'ок' }])
-      expect([tok[1].name, /[0-9]{7}/.test(tok[2].tool_calls[0].id), tok[3].tool_call_id === tok[2].tool_calls[0].id,
-        new Shield().mask([{ role: 'tool', tool_call_id: 'call_123456', content: 'ок' }])[0]!.tool_call_id]).toEqual(['[ТЕЛЕФОН_1]', false, true, 'call_123456'])
+      expect([/^n[a-p]{12}$/.test(tok[1].name), /[0-9]{7}/.test(tok[2].tool_calls[0].id), tok[3].tool_call_id === tok[2].tool_calls[0].id,
+        new Shield().mask([{ role: 'tool', tool_call_id: 'call_123456', content: 'ок' }])[0]!.tool_call_id]).toEqual([true, false, true, 'call_123456'])
+      // A token in which the rules found something is replaced whole, not with a tag: an Anthropic id takes only ^[a-zA-Z0-9_-]+$.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const phoneId = new Shield().mask<any>([{ role: 'assistant', content: null, tool_calls: [{ id: '8-029-123-45-67', type: 'function', function: { name: 'f', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: '8-029-123-45-67', content: 'ок' }]).filter(m => m.role !== 'system')
+      expect([/^n[a-p]{12}$/.test(phoneId[0].tool_calls[0].id), phoneId[1].tool_call_id === phoneId[0].tool_calls[0].id]).toEqual([true, true])
       // A key of its own per request: another request gives another replacement.
       const id = (): string => (new Shield().mask([{ role: 'tool', tool_call_id: 'call_80291234567', content: 'ок' }])[0]!.tool_call_id as string)
       expect(id()).not.toBe(id())
