@@ -1,11 +1,11 @@
-// Связь с порталом из фрейма: инициализация B24Frame (@bitrix24/b24jssdk) и обёртка вызова.
+// Связь с порталом из фрейма: инициализация B24Frame (@bxshefby/b24jssdk) и обёртка вызова.
 // Одиночка на уровне модуля — как в эталоне client-bank-alfa-by (app/composables/useB24.ts).
 //
 // ⚠ Токен фрейма уходит и на НАШ сервер (useApi.ts), а SDK обновляет его только на пути своих
-// запросов. Опции `keepAuthFresh` из документации в установленной версии 2.2.0 ещё нет (проверено
-// по типам пакета), поэтому свежесть токена перед запросом к серверу обеспечивает useApi.ts.
+// запросов. Опция `keepAuthFresh` появилась в 3.x, но не включена: свежесть токена перед
+// запросом к серверу обеспечивает useApi.ts.
 
-import { initializeB24Frame, type B24Frame } from '@bitrix24/b24jssdk'
+import { initializeB24Frame, type B24Frame } from '@bxshefby/b24jssdk'
 import { sdkRestrictionParams } from '~/config/b24'
 
 /** Ошибка REST-вызова с кодом метода — чтобы в интерфейсе было видно, ЧТО не получилось. */

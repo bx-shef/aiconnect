@@ -5,7 +5,7 @@ description: Как в этом репозитории сверяться с д�
 
 # Документация Битрикс24: где смотреть и на что не наступать
 
-> Last reviewed: 2026-11-01
+> Last reviewed: 2026-12-09
 
 Правило — `docs/AGENT_RULES.md` §1: API не вспоминают, его читают.
 
@@ -16,9 +16,9 @@ description: Как в этом репозитории сверяться с д�
 | REST: метод, параметры, ответ, ошибки | MCP `b24-dev-mcp`: `bitrix-search` (запрос по-русски или по-английски) → `bitrix-method-details` с точным именем; `field: params` / `returns` / `errors` / `examples`, чтобы не тянуть всё |
 | События | `bitrix-search` с `doc_type: ["event"]` → `bitrix-event-details` |
 | Встройки, права, установка | `bitrix-search` с `doc_type: ["other", "app_development_docs"]` → `bitrix-article-details` / `bitrix-app-development-doc-details` (например «Каталог точек встраивания», «Мастер установки локального приложения») |
-| `@bitrix24/b24jssdk` | `https://bitrix24.github.io/b24jssdk/llms.txt` → нужная страница `…/raw/docs/….md` |
-| `@bitrix24/b24ui` | `https://bitrix24.github.io/b24ui/llms.txt` → страница компонента |
-| Что реально в установленной версии SDK | типы пакета: `node_modules/@bitrix24/b24jssdk/dist/esm/index.d.ts` |
+| `@bxshefby/b24jssdk` | `https://b24-js-sdk.bx-shef.by/llms.txt` → нужная страница `…/raw/docs/….md` |
+| `@bxshefby/b24ui-nuxt` | `https://b24-ui.bx-shef.by/llms.txt` → страница компонента |
+| Что реально в установленной версии SDK | типы пакета: `node_modules/@bxshefby/b24jssdk/dist/esm/index.d.ts` |
 | Что уже проверено и какие грабли | `docs/REST_METHODS.md` |
 
 ## Известные расхождения — проверять в первую очередь
@@ -45,7 +45,8 @@ description: Как в этом репозитории сверяться с д�
 - **`app.option.set`** — только администратор («Administrator authorization required»); размер
   хранилища REST-документация не называет. Замер шаблона на облаке (зона `.by`, 2026-09-25):
   256 КиБ записались без потерь — это верх замера, не предел.
-- **b24jssdk**: документация опережает релиз — `keepAuthFresh` описан, но в 2.2.0 его нет.
+- **b24jssdk**: `keepAuthFresh` есть с 3.x (`@bxshefby/b24jssdk`), но приложение его не включает —
+  токен фрейма перед запросом к серверу обновляет `useApi` (`app/utils/frameToken.ts`).
   `getAuthData().domain` — с протоколом; `expires` — секунды эпохи.
 - **Сервер авторизации у портала свой** — `auth[server_endpoint]` события установки. Текущая
   документация называет `oauth.bitrix24.tech`, эталоны ходили на `oauth.bitrix.info`; берём из

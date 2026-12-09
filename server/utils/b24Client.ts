@@ -1,11 +1,11 @@
-// Вызовы REST Битрикс24 с сервера — через @bitrix24/b24jssdk (класс B24OAuth), как в эталоне
+// Вызовы REST Битрикс24 с сервера — через @bxshefby/b24jssdk (класс B24OAuth), как в эталоне
 // client-bank-alfa-by (server/utils/b24Sdk.ts). Два вида клиента:
 //   • по фрейм-токену пользователя — права этого пользователя, обновить токен нельзя;
 //   • по сохранённому токену установки — права администратора-установщика, с рефрешем.
 // Все исходящие методы перечислены в docs/REST_METHODS.md.
 
-import { B24OAuth } from '@bitrix24/b24jssdk'
-import type { B24OAuthParams } from '@bitrix24/b24jssdk'
+import { B24OAuth } from '@bxshefby/b24jssdk'
+import type { B24OAuthParams } from '@bxshefby/b24jssdk'
 import { assertPortalHost, DEFAULT_OAUTH_HOST, parseSelfHostedHosts, portalHostname } from './b24Host'
 import type { OAuthCreds } from './verifyInstallMember'
 

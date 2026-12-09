@@ -7,7 +7,7 @@
 export default defineNuxtConfig({
   modules: [
     '@nuxt/eslint',
-    '@bitrix24/b24ui-nuxt',
+    '@bxshefby/b24ui-nuxt',
     '@vueuse/nuxt'
   ],
 
