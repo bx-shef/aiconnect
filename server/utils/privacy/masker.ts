@@ -40,8 +40,18 @@ export class Vault {
   private readonly stems = new Map<string, string[]>()
   /** accepted word → its order number and the pattern of its forms (null — the word itself only) */
   private readonly forms = new Map<string, { n: number, re: RegExp | null }>()
-  /** surname or patronymic → person tags with it */
-  private readonly bySurname = new Map<string, string[]>()
+  /** set of the words of a name (sorted, joined by "\0") → person tags with it */
+  private readonly bySet = new Map<string, string[]>()
+  /** word of a name → person tags with it */
+  private readonly byWord = new Map<string, Set<string>>()
+
+  /**
+   * How many people with one word of a name are still gone over. More — "Смирнова" fits too many, and a new name
+   * gets a tag of its own at once: the tags are not merged, but the time does not grow with the namesakes either.
+   */
+  private static readonly CAP = 64
+  /** Words in a name for which every subset is gone over (2^6 − 1 sets). */
+  private static readonly SUBSET_WORDS = 6
 
   /**
    * Remembers a word taken as a name or a surname: from now on it is hidden where it stands alone too
@@ -120,32 +130,13 @@ export class Vault {
     const existing = this.tags.get(id)
     if (existing !== undefined) return existing
     const words = key.split(NAME_WORD_SPLIT)
-    // Candidates are only the people with a shared surname (the index): going over every person of the request
-    // took quadratic time on a text with thousands of different surnames.
-    const candidates = new Set<string>()
-    for (const surname of surnames) {
-      for (const tag of this.bySurname.get(surname) ?? []) candidates.add(tag)
-    }
-    const found = new Map<string, boolean>()
-    for (const tag of candidates) {
-      const known = this.people.get(tag)!
-      const shared = surnames.some(s => known.surnames.includes(s))
-      if (known.female === female && shared
-        && (words.every(w => known.words.includes(w)) || known.words.every(w => words.includes(w)))) {
-        found.set(tag, shared)
-      }
-    }
-    // Two fit ("Ольга Смирнова" to "Смирнова" and to "Ольга") — the one with the shared surname.
-    if (found.size > 1) {
-      for (const [tag, shared] of found) if (!shared) found.delete(tag)
-    }
-    const match = found.size === 1 ? [...found.keys()][0]! : null
+    const match = surnames.length === 0 ? null : this.samePerson(words, female, surnames)
     if (match !== null) {
       this.tags.set(id, match)
       const known = this.people.get(match)!
       if (words.length > known.words.length) {
-        this.indexSurnames(match, surnames.filter(s => !known.surnames.includes(s)))
         this.people.set(match, { words, surnames: [...new Set([...known.surnames, ...surnames])], female })
+        this.index(match, words)
         this.values.set(match, value)
       }
       return match
@@ -156,15 +147,64 @@ export class Vault {
     this.tags.set(id, tag)
     this.values.set(tag, value)
     this.people.set(tag, { words, surnames, female })
-    this.indexSurnames(tag, surnames)
+    this.index(tag, words)
     return tag
   }
 
-  private indexSurnames(tag: string, surnames: string[]): void {
-    for (const surname of new Set(surnames)) {
-      const list = this.bySurname.get(surname)
-      if (list === undefined) this.bySurname.set(surname, [tag])
-      else list.push(tag)
+  /**
+   * The same person as one already in the table: the same gender, a shared surname or patronymic, and the words of
+   * one are a part of the words of the other. Two or more fit — null (no guessing). The candidates come from the
+   * indexes, not from going over every person: thousands of namesakes or people with one patronymic took quadratic
+   * time otherwise.
+   *
+   * Whose words are a part of ours is looked up by the exact set for every subset of our words; whose words include
+   * ours — by the shortest list of people with one of our words. A list longer than CAP — null at once.
+   */
+  private samePerson(words: string[], female: boolean, surnames: string[]): string | null {
+    const set = [...new Set(words)].sort()
+    const candidates = new Set<string>()
+    if (set.length <= Vault.SUBSET_WORDS) {
+      for (let mask = 1, all = 1 << set.length; mask < all; mask++) {
+        const subset = set.filter((_, i) => (mask & (1 << i)) !== 0)
+        for (const tag of this.bySet.get(subset.join('\0')) ?? []) candidates.add(tag)
+      }
+    } else {
+      for (const word of set) {
+        const list = this.byWord.get(word)
+        if (list === undefined) continue
+        if (list.size > Vault.CAP) return null
+        for (const tag of list) candidates.add(tag)
+      }
+    }
+    let shortest: Set<string> | null = null
+    for (const word of set) {
+      const list = this.byWord.get(word) ?? new Set<string>()
+      if (shortest === null || list.size < shortest.size) shortest = list
+    }
+    if (shortest !== null && shortest.size > Vault.CAP) return null
+    for (const tag of shortest ?? []) candidates.add(tag)
+    let found: string | null = null
+    for (const tag of candidates) {
+      const known = this.people.get(tag)!
+      if (known.female === female && surnames.some(s => known.surnames.includes(s))
+        && (words.every(w => known.words.includes(w)) || known.words.every(w => words.includes(w)))) {
+        if (found !== null) return null
+        found = tag
+      }
+    }
+    return found
+  }
+
+  private index(tag: string, words: string[]): void {
+    const set = [...new Set(words)].sort()
+    const key = set.join('\0')
+    const list = this.bySet.get(key)
+    if (list === undefined) this.bySet.set(key, [tag])
+    else list.push(tag)
+    for (const word of set) {
+      const tags = this.byWord.get(word)
+      if (tags === undefined) this.byWord.set(word, new Set([tag]))
+      else tags.add(tag)
     }
   }
 

@@ -15,7 +15,7 @@ import { matchAll, rx, translate } from '../../server/utils/privacy/pattern'
 // `php tools/privacy-vectors.php --update`); the file is copied here byte for byte.
 // The hash below is the hash of the canonical file: a local edit of the copy turns this test red,
 // a new canonical file means updating the port until every case passes and then the hash.
-const VECTORS_SHA256 = '6d73549ea5cd50934ea6718c4ea758518fd9654fd671fd6b1ece6e50db4d1429'
+const VECTORS_SHA256 = '7ebfe422f9a0222376cd1110eab7cbcabee91912cc8ab02515accadd4dbfe36c'
 
 interface MaskCase { name: string, text: string, masked: string, map: Record<string, string>, stats: Record<string, number>, residual: Record<string, number> }
 interface UnmaskCase { name: string, text: string, map: Record<string, string>, json?: boolean, restored: string }
@@ -29,10 +29,10 @@ const vectors = JSON.parse(raw.toString('utf8')) as Vectors
 describe('privacy: shared vectors', () => {
   it('the fixture is the canonical file', () => {
     expect(createHash('sha256').update(raw).digest('hex')).toBe(VECTORS_SHA256)
-    expect(vectors.version).toBe(3)
+    expect(vectors.version).toBe(4)
     // Exact sizes: a section that silently lost its cases would leave the run green.
     const sizes = Object.fromEntries((['mask', 'limits', 'unmask', 'answer', 'stream', 'messages'] as const).map(k => [k, vectors[k].length]))
-    expect(sizes).toEqual({ mask: 113, limits: 7, unmask: 16, answer: 6, stream: 10, messages: 13 })
+    expect(sizes).toEqual({ mask: 113, limits: 7, unmask: 16, answer: 6, stream: 10, messages: 14 })
   })
 
   describe.each(['mask', 'limits'] as const)('%s', (section) => {
@@ -217,6 +217,82 @@ describe('privacy: what the vectors mean', () => {
     const message = sent[1] as Record<string, unknown>
     expect(Object.getPrototypeOf(message)).toBe(Object.prototype)
     expect(Object.getOwnPropertyDescriptor(message, '__proto__')?.value).toEqual({ x: 'Пользовательница-1' })
+  })
+
+  it('a service key goes as is only as a token; an object under it is walked', () => {
+    const fio = 'Ольга Смирнова +375 29 123-45-67'
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const sent = new Shield().mask<any>([
+      { role: 'user', name: fio, id: fio, status: fio, content: [{ type: 'text', text: 'ок', cache_control: { type: 'ephemeral', note: fio } }] },
+      { role: fio, content: 'ок' },
+      { role: 'assistant', content: null, tool_calls: [{ id: fio, type: 'function', function: { name: 'crm_find', arguments: '{}' } }] }
+    ])
+    const wire = JSON.stringify(sent)
+    expect([wire.includes('Смирнов'), wire.includes('123-45-67')]).toEqual([false, false])
+    expect([sent[1].role, sent[1].content[0].type, sent[1].content[0].cache_control.type, sent[3].tool_calls[0].type, sent[3].tool_calls[0].function.name])
+      .toEqual(['user', 'text', 'ephemeral', 'function', 'crm_find'])
+  })
+
+  it('a picture, a sound, a file: only the content goes as is; a file name, text in a data URL, the query of an address are masked', () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const sent = new Shield().mask<any>([{ role: 'user', content: [
+      { type: 'image_url', image_url: { url: 'https://olga@example.com:pw@cdn.example.com/a/photo.png?phone=%2B375%2029%20123-45-67&size=1#Смирнова', detail: 'low' } },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
+      { type: 'file', file: { filename: 'Договор Смирнова Ольга.pdf', file_data: 'data:text/plain;base64,' + Buffer.from('Клиентка Ольга Смирнова, тел. +375 29 123-45-67').toString('base64') } },
+      { type: 'file', file: { filename: 'scan.pdf', file_data: 'data:application/pdf;base64,JVBERi0xLjQ=' } },
+      { type: 'input_audio', input_audio: { data: 'UklGRiQAAABXQVZF', format: 'wav' } },
+      { type: 'file', file: { file_data: 'data:application/json,%7B%22fio%22%3A%22%D0%9E%D0%BB%D1%8C%D0%B3%D0%B0%22%7D' } }
+    ] }, { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'file', data: 'Ольга Смирнова', function: { name: 'f', arguments: '{"fio":"Ольга Смирнова"}' } }] }])
+    const address: string = sent[1].content[0].image_url.url
+    const plain = decodeURIComponent(address)
+    expect([address.startsWith('https://'), address.includes('@cdn.example.com/a/photo.png?'), address.includes('size=1'), plain.includes('olga@'), plain.includes('123-45-67'), plain.includes('Смирнова')])
+      .toEqual([true, true, true, false, false, false])
+    // RFC 3986 as PHP rawurlencode: the tag "[EMAIL_1]" is encoded with its brackets.
+    expect(address.startsWith('https://%5BEMAIL_1%5D%3Apw@cdn.example.com/')).toBe(true)
+    expect([sent[1].content[1].image_url.url, sent[1].content[3].file.file_data, sent[1].content[4].input_audio.data, sent[1].content[1].image_url.detail])
+      .toEqual(['data:image/png;base64,iVBORw0KGgo=', 'data:application/pdf;base64,JVBERi0xLjQ=', 'UklGRiQAAABXQVZF', undefined])
+    expect([sent[1].content[2].file.filename, Buffer.from(sent[1].content[2].file.file_data.slice('data:text/plain;base64,'.length), 'base64').toString('utf8')])
+      .toEqual(['Договор Пользовательница-1.pdf', 'Клиентка Пользовательница-1, тел. [ТЕЛЕФОН_1]'])
+    expect(decodeURIComponent(sent[1].content[5].file.file_data.slice('data:application/json,'.length))).toBe('{"fio":"Пользовательница-2"}')
+    // "type: file" outside content (a tool call) is not a file part: its data and arguments are masked.
+    expect([sent[2].tool_calls[0].data, sent[2].tool_calls[0].function.arguments]).toEqual(['Пользовательница-1', '{"fio":"Пользовательница-1"}'])
+  })
+
+  it('an address part is re-encoded only when something was masked; "+" is a space, as PHP urldecode', () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const sent = new Shield().mask<any>([{ role: 'user', content: [
+      { type: 'image_url', image_url: { url: 'https://cdn.example.com/a.png?q=a+b%20c&name=%D0%9E%D0%BB%D1%8C%D0%B3%D0%B0+%D0%A1%D0%BC%D0%B8%D1%80%D0%BD%D0%BE%D0%B2%D0%B0&x' } },
+      { type: 'image_url', image_url: { url: 'https://cdn.example.com/b.png?who=Ольга!(клиент)' } }
+    ] }])
+    expect(sent[1].content[0].image_url.url).toBe('https://cdn.example.com/a.png?q=a+b%20c&name=%D0%9F%D0%BE%D0%BB%D1%8C%D0%B7%D0%BE%D0%B2%D0%B0%D1%82%D0%B5%D0%BB%D1%8C%D0%BD%D0%B8%D1%86%D0%B0-1&x')
+    // RFC 3986: "!", "(" and ")" are encoded too, as PHP rawurlencode does (encodeURIComponent keeps them).
+    expect(sent[1].content[1].image_url.url).toBe('https://cdn.example.com/b.png?who=%D0%9F%D0%BE%D0%BB%D1%8C%D0%B7%D0%BE%D0%B2%D0%B0%D1%82%D0%B5%D0%BB%D1%8C%D0%BD%D0%B8%D1%86%D0%B0-2%21%28%D0%BA%D0%BB%D0%B8%D0%B5%D0%BD%D1%82%29')
+  })
+
+  it('opaque values of the provider go as is; the text of reasoning is masked', () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const sent = new Shield().mask<any>([{ role: 'assistant', content: [
+      { type: 'thinking', thinking: 'Ольга Смирнова просила перезвонить', signature: 'Ольга Смирнова +375 29 123-45-67' },
+      { type: 'redacted_thinking', data: 'Ольга Смирнова' },
+      { type: 'text', text: 'ок', signature: 'Ольга Смирнова' }
+    ], reasoning_details: [{ type: 'reasoning.encrypted', data: 'Анна Петрова' }, { type: 'reasoning.text', text: 'Ольга Смирнова' }],
+    encrypted_content: 'olga@example.com', audio: { id: 'audio_1', data: 'Сергей Иванов', transcript: 'Ольга Смирнова' } }])
+    expect([sent[1].content[0].signature, sent[1].content[1].data, sent[1].reasoning_details[0].data, sent[1].encrypted_content, sent[1].audio.data])
+      // Values with a name in them are taken here on purpose: an opaque value is not even looked at.
+      .toEqual(['Ольга Смирнова +375 29 123-45-67', 'Ольга Смирнова', 'Анна Петрова', 'olga@example.com', 'Сергей Иванов'])
+    expect([sent[1].content[0].thinking, sent[1].content[2].signature, sent[1].reasoning_details[1].text, sent[1].audio.transcript])
+      .toEqual(['Пользовательница-1 просила перезвонить', 'Пользовательница-1', 'Пользовательница-1', 'Пользовательница-1'])
+  })
+
+  it('a message deeper than 64 levels is refused; 40 levels are masked', () => {
+    const nest = (levels: number): unknown => {
+      let value: unknown = 'Ольга Смирнова'
+      for (let i = 0; i < levels; i++) value = { x: value }
+      return value
+    }
+    expect(() => new Shield().mask([{ role: 'user', content: 'ок', extra: nest(70) }])).toThrow(MaskError)
+    expect(() => new Shield().mask([{ role: 'user', content: [{ type: 'image_url', image_url: nest(70) }] }])).toThrow(MaskError)
+    expect(JSON.stringify(new Shield().mask([{ role: 'user', content: 'ок', extra: nest(40) }]))).not.toContain('Смирнов')
   })
 
   it.each([
@@ -404,6 +480,67 @@ describe('privacy: pattern dialect and the setting', () => {
     expect(vault.formsOf('Кимом')).toEqual(['Ким'])
     expect(vault.formsOf('ким')).toEqual(['ким'])
     expect([vault.formsOf('кима'), vault.formsOf('Гульна'), vault.formsOf('Гульнарище'), vault.formsOf('Петрова')]).toEqual([[], [], [], []])
+  })
+
+  // Thousands of people with a SHARED surname or patronymic (review of toolsai#823): the candidates for one person
+  // were all the namesakes — quadratic time. The indexes of the word set and of a word with a cap — linear.
+  it.each([
+    ['with a shared surname', (i: number) => 'Иван ' + surname(i) + 'ович Петров, ', 'Петров'],
+    ['with a shared patronymic', (i: number) => surname(i) + 'ар Сергеевич, ', 'Сергеевич']
+  ])('hostile text, thousands of people %s (200 KB): fast and none leaks', (_name, line, shared) => {
+    let text = ''
+    let bytes = 0
+    let i = 0
+    for (; bytes < 200 * 1024; i++) {
+      const piece = line(i)
+      text += piece
+      bytes += Buffer.byteLength(piece)
+    }
+    const started = Date.now()
+    const masked = mask(text).text
+    expect(Date.now() - started).toBeLessThan(2000)
+    expect([shared, surname(0), surname(i - 1)].filter(secret => masked.includes(secret))).toEqual([])
+  })
+
+  it('a form with a three-letter ending is hidden too; a form shared by two accepted words gives both, in order', () => {
+    for (const [text, form] of [['Иван Петров звонил. Встреча с Петровыми завтра.', 'Петровыми'], ['Иван Донской звонил. Встреча с Донскими завтра.', 'Донскими'],
+      ['Сергей Павловский звонил. Передайте Павловскому.', 'Павловскому']] as const) {
+      expect(mask(text).text).not.toContain(form)
+    }
+    const vault = new Vault()
+    vault.learn('Валерий', 'валерий')
+    vault.learn('Валерия', 'валерия')
+    vault.learn('Петров', 'петров')
+    const reversed = new Vault()
+    reversed.learn('Валерия', 'валерия')
+    reversed.learn('Валерий', 'валерий')
+    expect([vault.formsOf('Валерию'), reversed.formsOf('Валерию'), vault.formsOf('Валерием'), vault.formsOf('Петровыми'), vault.formsOf('Петр')])
+      .toEqual([['Валерий', 'Валерия'], ['Валерия', 'Валерий'], ['Валерий'], ['Петров'], []])
+  })
+
+  it('words of a name across a line break are two people, the line break stays', () => {
+    const split = mask('Ольга \nСмирнова')
+    expect([split.text, Object.keys(split.map).length]).toEqual(['Пользовательница-1 \nПользовательница-2', 2])
+  })
+
+  it('more than 64 namesakes: a single surname is not merged into a full name, it gets a tag of its own', () => {
+    // Men "Смирнов" do not fit a woman: without the cap the single surname would go to the only woman.
+    const fill = (vault: Vault, men: number): string => {
+      const first = vault.person('ольга смирнова', 'Ольга Смирнова', true, ['смирнова'])
+      for (let n = 0; n < men; n++) vault.person('имя' + n + ' смирнова', 'Имя Смирнова', false, ['смирнова'])
+      return first
+    }
+    const few = new Vault()
+    const fewFirst = fill(few, 63)
+    expect(few.person('смирнова', 'Смирнова', true, ['смирнова'])).toBe(fewFirst)
+    const many = new Vault()
+    const manyFirst = fill(many, 64)
+    expect(many.person('смирнова', 'Смирнова', true, ['смирнова'])).not.toBe(manyFirst)
+    // Two fit — no guessing: a tag of its own.
+    const two = new Vault()
+    const olga = two.person('ольга смирнова', 'Ольга Смирнова', true, ['смирнова'])
+    const anna = two.person('анна смирнова', 'Анна Смирнова', true, ['смирнова'])
+    expect([olga, anna]).not.toContain(two.person('смирнова', 'Смирнова', true, ['смирнова']))
   })
 
   it('the surname index of the vault learns the surnames a person gains when the tags are merged', () => {
