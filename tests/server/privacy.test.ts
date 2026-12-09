@@ -8,13 +8,14 @@ import {
 } from '../../server/utils/privacy'
 import { TAG_SOURCE } from '../../server/utils/privacy/kinds'
 import type { ChatMessage } from '../../server/utils/privacy'
+import { nameBaseCacheSize } from '../../server/utils/privacy/detectors'
 import { matchAll, rx, translate } from '../../server/utils/privacy/pattern'
 
 // Shared vectors of the Tools AI line. The canon is PHP (bx-shef/toolsai, lib/privacy,
 // `php tools/privacy-vectors.php --update`); the file is copied here byte for byte.
 // The hash below is the hash of the canonical file: a local edit of the copy turns this test red,
 // a new canonical file means updating the port until every case passes and then the hash.
-const VECTORS_SHA256 = '9988e61b174817e5865fd5463dd555339e1abc0ce6c60ebf283983d05dc19799'
+const VECTORS_SHA256 = '6d73549ea5cd50934ea6718c4ea758518fd9654fd671fd6b1ece6e50db4d1429'
 
 interface MaskCase { name: string, text: string, masked: string, map: Record<string, string>, stats: Record<string, number>, residual: Record<string, number> }
 interface UnmaskCase { name: string, text: string, map: Record<string, string>, json?: boolean, restored: string }
@@ -28,10 +29,10 @@ const vectors = JSON.parse(raw.toString('utf8')) as Vectors
 describe('privacy: shared vectors', () => {
   it('the fixture is the canonical file', () => {
     expect(createHash('sha256').update(raw).digest('hex')).toBe(VECTORS_SHA256)
-    expect(vectors.version).toBe(2)
+    expect(vectors.version).toBe(3)
     // Exact sizes: a section that silently lost its cases would leave the run green.
     const sizes = Object.fromEntries((['mask', 'limits', 'unmask', 'answer', 'stream', 'messages'] as const).map(k => [k, vectors[k].length]))
-    expect(sizes).toEqual({ mask: 110, limits: 7, unmask: 15, answer: 6, stream: 10, messages: 12 })
+    expect(sizes).toEqual({ mask: 113, limits: 7, unmask: 16, answer: 6, stream: 10, messages: 13 })
   })
 
   describe.each(['mask', 'limits'] as const)('%s', (section) => {
@@ -79,7 +80,7 @@ describe('privacy: what the vectors mean', () => {
   it('the meaning of the cases: tags instead of data, values in the table, business text untouched', () => {
     const byName = Object.fromEntries(vectors.mask.map(c => [c.name, c]))
     expect(byName['всё сразу']!.masked).toBe('Это Пользовательница-1, [ТЕЛЕФОН_1], [АДРЕС_1], [EMAIL_1]')
-    expect(byName['всё сразу']!.map).toEqual({ 'Пользовательница-1': 'Ольга', '[ТЕЛЕФОН_1]': '+375 29 123-45-67', '[АДРЕС_1]': 'улица Ленина 5', '[EMAIL_1]': 'ivan@mail.by' })
+    expect(byName['всё сразу']!.map).toEqual({ 'Пользовательница-1': 'Ольга', '[ТЕЛЕФОН_1]': '+375 29 123-45-67', '[АДРЕС_1]': 'улица Ленина 5', '[EMAIL_1]': 'ivan@example.by' })
     expect(['артикул не телефон', 'сумма с пробелами не телефон', 'дата и время не телефон', 'деловой текст — не адрес'].map(name => byName[name]!.map)).toEqual([{}, {}, {}, {}])
   })
 
@@ -177,32 +178,55 @@ describe('privacy: what the vectors mean', () => {
     expect(sent[1]!.content).toEqual(['Пользовательница-1', image, { type: 'text', text: '' }, { type: 'x', text: null }])
   })
 
+  it('an unknown message shape does not go open (fail-closed): strings at any depth are masked, service keys stay', () => {
+    const messages: unknown[] = [
+      { role: 'user', content: 'Клиентка Ольга Смирнова' },
+      { role: 'assistant', content: null, refusal: 'Смирновой не звоню', reasoning: { text: 'тел. +375 29 123-45-67' },
+        reasoning_content: [{ type: 'text', text: 'olga@example.com' }], audio: { id: 'a1', transcript: 'перезвоните Смирновой' },
+        tool_calls: [{ id: 'call_375291234567', type: 'function', function: { name: 'crm_find', arguments: { phone: '+375 29 123-45-67', name: 'Ольга Смирнова', type: 'olga@example.com' } } }, '+375 29 765-43-21'],
+        function_call: { name: 'crm_find', arguments: { email: 'olga@example.com' } }, x_new_field: [{ deep: ['Смирнова, улица Ленина 5'] }] },
+      { role: 'tool', tool_call_id: 'call_375291234567', content: [{ type: 'tool_result', content: 'Ольга Смирнова' }, { type: 'tool_use', id: 'u1', name: 'crm_find', input: { q: 'olga@example.com' } }] },
+      'Смирнова просила перезвонить'
+    ]
+    const copy = structuredClone(messages)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const odd = new Shield().mask(messages) as any[]
+    const wire = JSON.stringify(odd)
+    expect(['Смирнов', 'Ольга', '123-45-67', '765-43-21', 'olga@example.com', 'Ленина'].filter(v => wire.includes(v))).toEqual([])
+    expect([odd[2].tool_calls[0].id, odd[2].tool_calls[0].function.name, odd[3].tool_call_id, odd[3].content[1].name, odd[2].audio.id, odd[2].role])
+      .toEqual(['call_375291234567', 'crm_find', 'call_375291234567', 'crm_find', 'a1', 'assistant'])
+    // Inside the data (call arguments) "name" and "type" are data: masked as any string.
+    expect(odd[2].tool_calls[0].function.arguments).toEqual({ phone: '[ТЕЛЕФОН_1]', name: 'Пользовательница-1', type: '[EMAIL_1]' })
+    expect(odd[4]).toBe('Пользовательница-1 просила перезвонить')
+    expect(messages).toEqual(copy)
+  })
+
   it.each([
-    ['content is a number', [{ role: 'user', content: 5 }]],
-    ['content is an object', [{ role: 'user', content: { text: 'Ольга' } }]],
-    ['a part is a number', [{ role: 'user', content: [5] }]],
-    ['a part is null', [{ role: 'user', content: [null] }]],
-    ['a part is a list', [{ role: 'user', content: [['Ольга']] }]],
-    ['a part text is not a string', [{ role: 'user', content: [{ type: 'text', text: { value: 'Ольга' } }] }]],
-    ['a message is null', [null]],
-    ['a message is a string', ['Ольга']],
-    ['a message is a list', [[]]],
+    ['content is a number', [{ role: 'user', content: 5 }, { role: 'user', content: 'Ольга' }], [{ role: 'user', content: 5 }, { role: 'user', content: 'Пользовательница-1' }]],
+    ['content is an object', [{ role: 'user', content: { text: 'Ольга' } }], [{ role: 'user', content: { text: 'Пользовательница-1' } }]],
+    ['a part is a list', [{ role: 'user', content: [['Ольга']] }], [{ role: 'user', content: [['Пользовательница-1']] }]],
+    ['a part text is an object', [{ role: 'user', content: [{ type: 'text', text: { value: 'Ольга' } }] }], [{ role: 'user', content: [{ type: 'text', text: { value: 'Пользовательница-1' } }] }]],
+    ['a message is null', [null, { role: 'user', content: 'Ольга' }], [null, { role: 'user', content: 'Пользовательница-1' }]],
+    ['a message is a list: data, "name" too', [['Ольга', { name: 'Ольга' }]], [['Пользовательница-1', { name: 'Пользовательница-1' }]]]
+  ])('an unknown shape is masked, not refused: %s', (_name, messages, expected) => {
+    expect(new Shield().mask(messages as unknown[]).slice(1)).toEqual(expected)
+  })
+
+  it('a "__proto__" key of parsed JSON stays a plain field and is masked', () => {
+    const sent = new Shield().mask(JSON.parse('[{"role":"user","__proto__":{"x":"Ольга"}}]') as unknown[])
+    const message = sent[1] as Record<string, unknown>
+    expect(Object.getPrototypeOf(message)).toBe(Object.prototype)
+    expect(Object.getOwnPropertyDescriptor(message, '__proto__')?.value).toEqual({ x: 'Пользовательница-1' })
+  })
+
+  it.each([
     ['messages is not a list', { role: 'user', content: 'Ольга' }],
     ['messages is null', null]
-  ])('an unknown shape is refused, not passed through: %s', (_name, messages) => {
+  ])('not a list of messages is refused: %s', (_name, messages) => {
     expect(() => new Shield().mask(messages as unknown as ChatMessage[])).toThrow(MaskError)
   })
 
-  it('a refusal in the middle of a request leaves the caller\'s messages as they were', () => {
-    const messages = [
-      { role: 'system', content: 'Ты помощник.' },
-      { role: 'user', content: 'Клиент Ольга Смирнова' },
-      { role: 'user', content: [{ type: 'text', text: 'Сергей' }, 5] }
-    ]
-    const copy = structuredClone(messages)
-    expect(() => new Shield().mask(messages)).toThrow(MaskError)
-    expect(messages).toEqual(copy)
-    // A broken text is refused by learn() and mask() themselves; Shield scrubs it first (see below).
+  it('a broken text is refused by learn() and mask() themselves; Shield scrubs it first (see below)', () => {
     expect(() => learn('Ольга \uDC00', new Vault())).toThrow(MaskError)
     expect(() => learn('Ольга \uD83D\uDE00', new Vault())).not.toThrow()
   })
@@ -294,11 +318,27 @@ describe('privacy: what the vectors mean', () => {
 
 describe('privacy: pattern dialect and the setting', () => {
   it('translates the PCRE dialect: Unicode whitespace and scoped case-insensitivity', () => {
-    expect(translate(String.raw`a\s[\s,]`)).toBe('a[\\t\\n\\v\\f\\r\\p{Z}][\\t\\n\\v\\f\\r\\p{Z},]')
+    expect(translate(String.raw`a\s[\s,]\S`)).toBe(String.raw`a[\t\n\v\f\r\u0085\u180E\p{Z}][\t\n\v\f\r\u0085\u180E\p{Z},][^\t\n\v\f\r\u0085\u180E\p{Z}]`)
+    expect(() => translate(String.raw`[\S]`)).toThrow()
     expect(translate(String.raw`(?i:д\.|у[аб]\p{L}*)x`)).toBe(String.raw`(?:[дД]\.|[уУ][аАбБ]\p{L}*)x`)
     // NBSP separates digit groups as a plain space does (PHP `/u`), U+FEFF does not.
     expect(mask('Звоните +375\u00A029\u00A0123-45-67').text).toBe('Звоните [ТЕЛЕФОН_1]')
     expect(rx(String.raw`^\s$`).test('\uFEFF')).toBe(false)
+  })
+
+  it('\\s is exactly Rx::SPACE of the canon (U+0085 and U+180E included), \\S is its complement, over every code point', () => {
+    // PHP's /u \s: the controls 9 to 13, U+0085, U+180E and \p{Z} (tests/privacy_test.php in toolsai checks it against PCRE).
+    const separator = /^\p{Z}$/u
+    const space = rx(String.raw`^\s$`)
+    const nonSpace = rx(String.raw`^\S$`)
+    const wrong: string[] = []
+    for (let code = 0; code <= 0x10FFFF; code++) {
+      if (code >= 0xD800 && code <= 0xDFFF) continue
+      const ch = String.fromCodePoint(code)
+      const expected = (code >= 9 && code <= 13) || code === 0x85 || code === 0x180E || separator.test(ch)
+      if (space.test(ch) !== expected || nonSpace.test(ch) === expected) wrong.push('U+' + code.toString(16).toUpperCase())
+    }
+    expect(wrong).toEqual([])
   })
 
   // Hostile text must neither hang the event loop nor switch a detector off for the data next to it.
@@ -315,6 +355,55 @@ describe('privacy: pattern dialect and the setting', () => {
     const masked = mask(text).text
     expect(secrets.filter(secret => masked.includes(secret))).toEqual([])
     expect(Date.now() - started).toBeLessThan(5000)
+  })
+
+  // Thousands of DIFFERENT surnames (security review of this port): going over every accepted word and every person
+  // of the request for each word took quadratic time — 150 KB in 15–30 s; by the index (Vault.formsOf, the surname
+  // index of Vault.person, one anchored pattern of the dictionary) — well under a second. The same case as in the
+  // canon (tests/privacy_test.php), the same 5 s limit.
+  const surname = (i: number): string => {
+    const consonants = ['б', 'в', 'г', 'д', 'ж', 'з', 'к', 'л', 'м', 'н', 'п', 'р', 'с', 'т', 'ф', 'х']
+    const vowels = ['а', 'о', 'у', 'е', 'и']
+    let out = ''
+    do {
+      out += consonants[i % 16]! + vowels[Math.floor(i / 16) % 5]!
+      i = Math.floor(i / 80)
+    } while (i > 0)
+    return out[0]!.toUpperCase() + out.slice(1)
+  }
+  it.each([
+    ['next to a first name', (i: number) => 'Иван ' + surname(i) + 'ов, '],
+    ['in a "фамилия:" field', (i: number) => 'фамилия: ' + surname(i) + '\n']
+  ])('hostile text, thousands of different surnames %s (150 KB): fast and none leaks', (_name, line) => {
+    let text = ''
+    let bytes = 0
+    let i = 0
+    for (; bytes < 150 * 1024; i++) {
+      const piece = line(i)
+      text += piece
+      bytes += Buffer.byteLength(piece)
+    }
+    const cacheBefore = nameBaseCacheSize()
+    const started = Date.now()
+    const masked = mask(text).text
+    expect(Date.now() - started).toBeLessThan(5000)
+    expect(i).toBeGreaterThan(6000)
+    expect([surname(0), surname(1234), surname(i - 1)].filter(secret => masked.includes(secret))).toEqual([])
+    // The process-wide cache keeps forms of dictionary names only (some generated surnames are such forms: "Нина"),
+    // not every word of a "ФИО:" field: surnames of every portal do not pile up in it.
+    expect(nameBaseCacheSize() - cacheBefore).toBeLessThan(500)
+  })
+
+  it('the vault finds accepted words by stem: every form, in the order they were accepted, and only real forms', () => {
+    const vault = new Vault()
+    expect(vault.formsOf('Гульнаре')).toEqual([])
+    for (const word of ['Гульнара', 'Абдрахманова', 'Гульнар', 'Ким', 'ким']) vault.learn(word, word.toLowerCase())
+    expect(vault.formsOf('Гульнарой')).toEqual(['Гульнара'])
+    expect(vault.formsOf('Гульнару')).toEqual(['Гульнара', 'Гульнар'])
+    expect(vault.formsOf('Абдрахмановыми')).toEqual(['Абдрахманова'])
+    expect(vault.formsOf('Кимом')).toEqual(['Ким'])
+    expect(vault.formsOf('ким')).toEqual(['ким'])
+    expect([vault.formsOf('кима'), vault.formsOf('Гульна'), vault.formsOf('Гульнарище'), vault.formsOf('Петрова')]).toEqual([[], [], [], []])
   })
 
   it('one compiled pattern serves every call and every scan starts from the beginning', () => {

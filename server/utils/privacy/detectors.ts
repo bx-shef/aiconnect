@@ -257,10 +257,21 @@ const plain = (word: string): boolean => NOT_SURNAME.has(lower(word))
 
 const WORD_END = String.raw`(?![\p{L}\p{N}\]_])`
 
-const NAME_RE = rx(BOUND + '(?:' + [...new Set(NAMES)].map(nameForms).join('|') + ')' + WORD_END)
+const NAME_FORMS = '(?:' + [...new Set(NAMES)].map(nameForms).join('|') + ')'
+const NAME_RE = rx(BOUND + NAME_FORMS + WORD_END)
+/** A form of some dictionary name, the whole word: one pattern instead of going over the dictionary. */
+const NAME_WORD = rx('^' + NAME_FORMS + '$')
 const EXACT_NAMES = new Set(NAMES)
 const BASE_CANDIDATES = [...NAMES, ...Object.keys(SPECIAL)].map(name => ({ name, re: rx('^(?:' + nameForms(name) + ')$') }))
+/**
+ * Process-wide cache of dictionary forms, only for forms of dictionary names: a word that is not one is refused by
+ * one pattern (NAME_WORD) and not kept — words from "ФИО:" fields are thousands per text, and a process serves
+ * every portal, so their surnames must not pile up here. The forms of dictionary names are a bounded set.
+ */
 const bases = new Map<string, string | null>()
+
+/** Size of the process-wide cache of dictionary forms: for the test that it does not grow with surnames. */
+export const nameBaseCacheSize = (): number => bases.size
 
 /** Dictionary form of a name for the key ("Натальи" → "Наталья"); null when unknown. */
 function base(word: string): string | null {
@@ -268,6 +279,9 @@ function base(word: string): string | null {
   if (found === undefined) {
     if (EXACT_NAMES.has(word)) {
       found = word
+    } else if (!NAME_WORD.test(word)) {
+      // Not a form of any name: one anchored pattern, not the dictionary one by one.
+      return null
     } else {
       // A form that fits two names ("Валерию": Валерий and Валерия) has no base: two people must not share a tag.
       // "Петр" and "Пётр" are one name.

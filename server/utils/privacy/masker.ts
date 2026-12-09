@@ -36,13 +36,52 @@ export class Vault {
   /** person tag → words, surnames, female */
   private readonly people = new Map<string, { words: string[], surnames: string[], female: boolean }>()
   private readonly known = new Map<string, string>()
+  /** stem of a word (wordForms) → accepted words with this stem, in order */
+  private readonly stems = new Map<string, string[]>()
+  /** accepted word → its order number and the pattern of its forms (null — the word itself only) */
+  private readonly forms = new Map<string, { n: number, re: RegExp | null }>()
+  /** surname or patronymic → person tags with it */
+  private readonly bySurname = new Map<string, string[]>()
 
   /**
    * Remembers a word taken as a name or a surname: from now on it is hidden where it stands alone too
    * (a "LAST_NAME" data field, "Смирнова просила перезвонить").
    */
   learn(word: string, key: string): void {
-    if (!this.known.has(word)) this.known.set(word, key)
+    if (this.known.has(word)) return
+    this.known.set(word, key)
+    const [stem, endings] = wordForms(word)
+    this.forms.set(word, { n: this.forms.size, re: endings === '' ? null : new RegExp('^' + escapeRx(stem) + endings + '$', 'u') })
+    const list = this.stems.get(stem)
+    if (list === undefined) this.stems.set(stem, [word])
+    else list.push(word)
+  }
+
+  /**
+   * Accepted words of which `word` is a form ("Гульнаре" → "Гульнара", "Абдрахмановой" → "Абдрахманова"),
+   * in the order they were accepted; a word without case forms (not capitalised) — only itself. Looked up by the
+   * stem: a form ending is at most three letters (wordForms), so the candidates are the words whose stem is `word`
+   * without its last 0–3 letters. The time does not depend on the number of accepted words.
+   */
+  formsOf(word: string): string[] {
+    if (this.known.size === 0) return []
+    const chars = Array.from(word)
+    const candidates: Array<{ n: number, known: string }> = []
+    const seen = new Set<string>()
+    for (let cut = 0; cut <= 3 && cut < chars.length; cut++) {
+      for (const known of this.stems.get(cut === 0 ? word : chars.slice(0, chars.length - cut).join('')) ?? []) {
+        if (seen.has(known)) continue
+        seen.add(known)
+        candidates.push({ n: this.forms.get(known)!.n, known })
+      }
+    }
+    candidates.sort((a, b) => a.n - b.n)
+    const out: string[] = []
+    for (const { known } of candidates) {
+      const re = this.forms.get(known)!.re
+      if (re === null ? known === word : re.test(word)) out.push(known)
+    }
+    return out
   }
 
   /** word → key */
@@ -81,8 +120,15 @@ export class Vault {
     const existing = this.tags.get(id)
     if (existing !== undefined) return existing
     const words = key.split(NAME_WORD_SPLIT)
+    // Candidates are only the people with a shared surname (the index): going over every person of the request
+    // took quadratic time on a text with thousands of different surnames.
+    const candidates = new Set<string>()
+    for (const surname of surnames) {
+      for (const tag of this.bySurname.get(surname) ?? []) candidates.add(tag)
+    }
     const found = new Map<string, boolean>()
-    for (const [tag, known] of this.people) {
+    for (const tag of candidates) {
+      const known = this.people.get(tag)!
       const shared = surnames.some(s => known.surnames.includes(s))
       if (known.female === female && shared
         && (words.every(w => known.words.includes(w)) || known.words.every(w => words.includes(w)))) {
@@ -98,6 +144,7 @@ export class Vault {
       this.tags.set(id, match)
       const known = this.people.get(match)!
       if (words.length > known.words.length) {
+        this.indexSurnames(match, surnames.filter(s => !known.surnames.includes(s)))
         this.people.set(match, { words, surnames: [...new Set([...known.surnames, ...surnames])], female })
         this.values.set(match, value)
       }
@@ -109,7 +156,16 @@ export class Vault {
     this.tags.set(id, tag)
     this.values.set(tag, value)
     this.people.set(tag, { words, surnames, female })
+    this.indexSurnames(tag, surnames)
     return tag
+  }
+
+  private indexSurnames(tag: string, surnames: string[]): void {
+    for (const surname of new Set(surnames)) {
+      const list = this.bySurname.get(surname)
+      if (list === undefined) this.bySurname.set(surname, [tag])
+      else list.push(tag)
+    }
   }
 
   /** tag → value */
@@ -250,51 +306,32 @@ export function wordForms(word: string): [string, string] {
  * Words already taken as a name or a surname in this request — where the rules did not recognise them, in any
  * case: the card gave "Абдрахманова", the employee asked "что у Абдрахмановой".
  */
+const TEXT_WORD = rx(String.raw`(?<![\p{L}\p{N}\[_])\p{L}+(?![\p{L}\p{N}\]_])`)
+
 function known(text: string, vault: Vault): Span[] {
   const names = vault.names()
   if (names.size === 0) return []
-  const seen = new Set<string>()
-  const alts: string[] = []
-  for (const word of names.keys()) {
-    const [stem, endings] = wordForms(word)
-    const alt = escapeRx(stem) + endings
-    if (seen.has(alt)) continue
-    seen.add(alt)
-    alts.push(alt)
-  }
   const out: Span[] = []
-  // In chunks: a pattern of thousands of words hits the size limit of PCRE in the canon.
-  for (let i = 0; i < alts.length; i += 200) {
-    const re = rx(String.raw`(?<![\p{L}\p{N}\[_])(?:` + alts.slice(i, i + 200).join('|') + String.raw`)(?![\p{L}\p{N}\]_])`)
-    for (const m of matchAll(re, text)) {
-      // Every form has a tag of its own: the value comes back in the case it stood in.
-      out.push({ start: m.index, end: m.index + m[0].length, kind: KIND.NAME, weight: WEIGHT[KIND.NAME], key: names.get(m[0]) ?? m[0].toLowerCase() })
-    }
+  // Every word of the text is looked up by its stem in the table (Vault.formsOf), not by a pattern of all accepted
+  // words: that one went over the text once per 200 words, and the time grew quadratically.
+  for (const m of matchAll(TEXT_WORD, text)) {
+    if (vault.formsOf(m[0]).length === 0) continue
+    // Every form has a tag of its own: the value comes back in the case it stood in.
+    out.push({ start: m.index, end: m.index + m[0].length, kind: KIND.NAME, weight: WEIGHT[KIND.NAME], key: names.get(m[0]) ?? m[0].toLowerCase() })
   }
   return out
 }
 
-const learnedPatterns = new Map<string, RegExp | null>()
-
 /** A word accepted earlier in this request of which `word` is a form: "Гульнаре" → "Гульнара". */
 function learnedForm(word: string, vault: Vault): string | null {
-  for (const knownWord of vault.names().keys()) {
-    if (knownWord === word) continue
-    let re = learnedPatterns.get(knownWord)
-    if (re === undefined) {
-      const [stem, endings] = wordForms(knownWord)
-      re = endings === '' ? null : new RegExp('^' + escapeRx(stem) + endings + '$', 'u')
-      if (learnedPatterns.size > 10000) learnedPatterns.clear()
-      learnedPatterns.set(knownWord, re)
-    }
-    if (re !== null && re.test(word)) return knownWord
-  }
-  return null
+  return vault.formsOf(word).find(knownWord => knownWord !== word) ?? null
 }
 
 interface Person { value: string, female: boolean, surnames: string[] }
 type Piece = { start: number, end: number, kind: string, span: Span, person?: undefined } | { start: number, end: number, kind: string, span?: undefined, person: Person }
 
+// `$` without the `m` flag is the very end of the string in JS, as `D` makes it in the canon: "Ольга \nСмирнова" is
+// two people, the line break is not swallowed into one tag.
 const GAP = /^(?:[ \t]+|-)$/u
 
 /**

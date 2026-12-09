@@ -1,14 +1,17 @@
 // The detector patterns are written once, in PCRE dialect, and are the same text in PHP, Go and here.
-// JavaScript differs from PCRE in two ways that matter, both fixed by `rx()`:
-//  - `\s` in PHP's `/u` mode is spelled out as the five ASCII controls and every Unicode separator
-//    (NBSP and narrow NBSP included) — the line-wide dialect (toolsai docs/private/agent/core.md); JS `\s`
-//    also matches U+FEFF;
+// JavaScript differs from PCRE in ways that matter, all fixed by `rx()`:
+//  - `\s` in PHP's `/u` mode is exactly `Rx::SPACE` of the canon: the five ASCII controls, U+0085 (NEL),
+//    U+180E and every Unicode separator (NBSP and narrow NBSP included) — the line-wide dialect
+//    (toolsai docs/private/agent/core.md). JS `\s` lacks U+0085 and U+180E and also matches U+FEFF.
+//    `\S` is the complement of that class: a house number before U+0085 must not stick to the next word;
 //  - digits are ASCII only: the PHP canon spells them `[0-9]`, which is what `\d` means in JS;
 //  - scoped modifiers `(?i:…)` are not available in the Node version we run.
 
-const SPACE = '\\t\\n\\v\\f\\r\\p{Z}'
-/** The same class for patterns written directly in JS. */
+const SPACE = '\\t\\n\\v\\f\\r\\u0085\\u180E\\p{Z}'
+/** The same class for patterns written directly in JS: `Rx::SPACE` of the canon. */
 export const SPACE_CLASS = `[${SPACE}]`
+/** Its complement: what PCRE `\S` means. */
+export const NON_SPACE_CLASS = `[^${SPACE}]`
 
 function isLetter(ch: string): boolean {
   return ch.toLowerCase() !== ch.toUpperCase()
@@ -22,8 +25,9 @@ function bothCases(ch: string): string {
 }
 
 /**
- * Translates a PCRE-dialect pattern to a JS one: PCRE `\s`, `(?i:…)` expanded into
- * character classes. Supports exactly what the detector patterns use.
+ * Translates a PCRE-dialect pattern to a JS one: PCRE `\s`, `\S`, `(?i:…)` expanded into
+ * character classes. Supports exactly what the detector patterns use; `\S` inside a class has no
+ * JS spelling and is refused.
  */
 export function translate(source: string): string {
   let out = ''
@@ -37,7 +41,13 @@ export function translate(source: string): string {
     if (ch === '\\') {
       const next = source[i + 1] ?? ''
       if (next === 's') {
-        out += inClass ? SPACE : `[${SPACE}]`
+        out += inClass ? SPACE : SPACE_CLASS
+        i++
+        continue
+      }
+      if (next === 'S') {
+        if (inClass) throw new Error('\\S inside a character class is not supported')
+        out += NON_SPACE_CLASS
         i++
         continue
       }
