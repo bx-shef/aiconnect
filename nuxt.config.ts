@@ -50,5 +50,13 @@ export default defineNuxtConfig({
         braceStyle: '1tbs'
       }
     }
+  },
+
+  // Иконки — только из клиентского бандла (b24ui кладёт туда bx24-иконки, найденные в коде), без
+  // запросов к api.iconify.design: при `ssr: false` @nuxt/icon по умолчанию ходит туда, а внешний
+  // адрес из фрейма портала нам не нужен. Типы @nuxt/icon 2.6.5: provider 'none' — «только бандл».
+  icon: {
+    provider: 'none',
+    fallbackToApi: false
   }
 })
