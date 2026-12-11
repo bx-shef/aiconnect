@@ -18,6 +18,7 @@ interface Step {
 }
 
 const b24 = useB24()
+const confirmation = useInstallConfirmation()
 const config = useRuntimeConfig()
 const steps = ref<Step[]>([
   { key: 'scope', label: 'Проверка прав приложения', state: 'wait' },
@@ -60,6 +61,7 @@ async function runInstall() {
 
   mark('finish', 'run')
   if (frame.isInstallMode) {
+    await confirmation.beforeFinish()
     await frame.installFinish()
     mark('finish', 'ok')
   } else {
@@ -122,7 +124,7 @@ const icon: Record<StepState, string> = { wait: '○', run: '…', ok: '✓', wa
         v-if="done"
         color="air-primary-success"
         title="Готово"
-        description="Приложение установлено. Подключение своей модели к BitrixGPT появится в следующих версиях."
+        description="Шаги установки завершены. Подтверждение серверной записи появится на главной странице приложения."
       />
     </div>
   </InPortalGate>
