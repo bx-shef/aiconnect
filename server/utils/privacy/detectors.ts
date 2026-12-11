@@ -302,7 +302,7 @@ const SURNAME_BEFORE = rx('(?:' + SURNAME + String.raw`)\s+$`)
 const PATRONYMIC_RE = rx(BOUND + PATRONYMIC + WORD_END)
 const WORD_BEFORE_PATRONYMIC = rx(BOUND + String.raw`(\p{Lu}\p{Ll}+)\s+$`, 'd')
 const SURNAME_WORD = rx(String.raw`(?i:фамили[яиюей]\p{L}*)[\s:,—\-]+(\p{Lu}\p{Ll}+(?:-\p{Lu}\p{Ll}+)*)`)
-const CLIENT_PAIR = rx(BOUND + String.raw`(?i:клиент(?:ка)?)[ \t]+(\p{Lu}\p{Ll}+)[ \t]+(\p{Lu}\p{Ll}+)` + WORD_END)
+const CLIENT_PAIR = rx(String.raw`(?<!\p{L})(?i:клиент(?:ка)?)[ \t]+(\p{Lu}\p{Ll}+)[ \t]+(\p{Lu}\p{Ll}+)(?!\p{L})`)
 const CARD_FIELD = rx(BOUND + String.raw`(?i:имя|отчество|фамилия|фио|ф\.и\.о\.)\s*[:—\-]\s*((?:\p{Lu}\p{Ll}+\s+){0,2}\p{Lu}\p{Ll}+)`)
 const CAPITAL_WORD = rx(String.raw`\p{Lu}\p{Ll}+`)
 const DATA_FIELD = rx(String.raw`"(?i:last_?name|second_?name|first_?name|full_?name|user_?name|responsible_?name|fio)"\s*:\s*"((?:\p{Lu}\p{Ll}+[\s\-]+){0,2}\p{Lu}\p{Ll}+)"`)
@@ -392,16 +392,16 @@ export function surnamesNear(text: string, names: Span[]): Span[] {
   for (const name of names) {
     const suffix = after(text, name.end, 60)
     const next = SURNAME_AFTER_NAME.exec(suffix)
-    if (next !== null) {
+    if (next !== null && !plain(next[1]!)) {
       for (const word of matchAll(CAPITAL_WORD, next[1]!)) {
-        if (!plain(word[0])) out.push(span(name.end + next.indices![1]![0] + word.index, word[0], KIND.NAME, lower(word[0]), w))
+        out.push(span(name.end + next.indices![1]![0] + word.index, word[0], KIND.NAME, lower(word[0]), w))
       }
     }
     const prefix = before(text, name.start, 60)
     const prev = SURNAME_BEFORE_NAME.exec(prefix)
-    if (prev !== null) {
+    if (prev !== null && !plain(prev[1]!)) {
       for (const word of matchAll(CAPITAL_WORD, prev[1]!)) {
-        if (!plain(word[0])) out.push(span(name.start - prefix.length + prev.indices![1]![0] + word.index, word[0], KIND.NAME, lower(word[0]), w))
+        out.push(span(name.start - prefix.length + prev.indices![1]![0] + word.index, word[0], KIND.NAME, lower(word[0]), w))
       }
     }
   }

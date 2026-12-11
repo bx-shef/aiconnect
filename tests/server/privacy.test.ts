@@ -351,6 +351,8 @@ describe('privacy: what the vectors mean', () => {
 
     it('file_data without a data prefix: a binary file by its first bytes as is, UTF-8 text masked, anything else refused', () => {
       const pdf = b64(Buffer.concat([Buffer.from('%PDF-1.4\n%'), Buffer.from([0xE2, 0xE3, 0xCF, 0xD3, 0x0A])]))
+      const asciiPdf = b64('%PDF-1.4\n1 0 obj\n(qa@example.test)\nendobj\n%%EOF')
+      expect(one({ type: 'file', file: { file_data: asciiPdf } }).file.file_data).toBe(asciiPdf)
       const mp3 = b64(bytes(0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0))
       const frame = b64(bytes(0xFF, 0xFB, 0x90, 0x00))
       const webp = b64(Buffer.concat([Buffer.from('RIFF'), Buffer.from([0, 0, 0, 0]), Buffer.from('WEBPVP8 ')]))
