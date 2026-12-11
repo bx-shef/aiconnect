@@ -62,7 +62,12 @@ async function runInstall() {
   mark('finish', 'run')
   if (frame.isInstallMode) {
     await confirmation.beforeFinish()
-    await frame.installFinish()
+    try {
+      await frame.installFinish()
+    } catch (error) {
+      confirmation.cancel()
+      throw error
+    }
     mark('finish', 'ok')
   } else {
     mark('finish', 'ok', 'приложение уже было установлено — подписки обновлены')

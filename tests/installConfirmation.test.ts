@@ -59,3 +59,12 @@ it('does not treat an unreadable baseline as a new installation', async () => {
   expect(await install.check()).toBe('pending')
   expect(install.get).toHaveBeenCalledTimes(1)
 })
+
+it('does not check the server after the installation attempt was cancelled', async () => {
+  const install = setup()
+  install.get.mockResolvedValue({ lastInstallAt: 1 })
+  await install.beforeFinish()
+  install.cancel()
+  expect(await install.check()).toBeUndefined()
+  expect(install.get).toHaveBeenCalledTimes(1)
+})

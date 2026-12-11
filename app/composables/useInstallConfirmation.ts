@@ -33,6 +33,16 @@ export function useInstallConfirmation() {
     }
   }
 
+  function cancel() {
+    const slot = key()
+    if (!slot) return
+    try {
+      sessionStorage.removeItem(slot)
+    } catch {
+      // Browser storage restrictions must not change the installation result.
+    }
+  }
+
   async function check(): Promise<'confirmed' | 'pending' | undefined> {
     const slot = key()
     if (!slot) return
@@ -45,7 +55,8 @@ export function useInstallConfirmation() {
     } catch {
       return
     }
-    if (!attempt || Date.now() - attempt.started > 60_000) return
+    const age = Date.now() - attempt?.started
+    if (!Number.isFinite(age) || age < 0 || age > 60_000) return
     const { baseline } = attempt
     if (baseline === null || !Number.isSafeInteger(baseline)) return 'pending'
     for (const delay of [...delays, 0]) {
@@ -59,5 +70,5 @@ export function useInstallConfirmation() {
     return 'pending'
   }
 
-  return { beforeFinish, check }
+  return { beforeFinish, cancel, check }
 }

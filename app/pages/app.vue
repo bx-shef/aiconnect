@@ -56,7 +56,7 @@ onMounted(async () => {
       <B24Alert
         v-if="installStatus"
         :color="installStatus === 'confirmed' ? 'air-primary-success' : 'air-primary-warning'"
-        :title="installStatus === 'confirmed' ? 'Сервер подтвердил установку' : 'Серверная запись установки пока не подтверждена'"
+        :title="installStatus === 'confirmed' ? 'Сервер сохранил свежую запись установки портала' : 'Серверная запись установки пока не подтверждена'"
         data-testid="app-install-confirmation"
       />
 
