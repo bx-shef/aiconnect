@@ -144,26 +144,18 @@ function opaque(key: string, type: string | null, parent: string | null): boolea
  */
 function media(value: unknown, ctx: Ctx, depth: number): unknown {
   if (depth > MAX_DEPTH) throw new MaskError('message is nested deeper than ' + MAX_DEPTH)
-  // Built field by field: `data` looks at the kind next to it as the canon does (the fields before it already done).
   const list = Array.isArray(value)
   const out: Record<string, unknown> = {}
   const entries: Array<[string, unknown]> = list ? (value as unknown[]).map((item, i) => [String(i), item]) : Object.entries(value as Record<string, unknown>)
   for (const [k, item] of entries) {
     const key: string | number = list || INT_KEY.test(k) ? Number(k) : k
     let next: unknown
-    if (Array.isArray(item) || isObject(item)) next = media(item, ctx, depth + 1)
+    if (key === 'data' && isObject(value) && (typeof item === 'string' || declaresBase64(value))) next = mediaData(item, value, ctx.fn)
+    else if (Array.isArray(item) || isObject(item)) next = media(item, ctx, depth + 1)
     else if (typeof item !== 'string' || item === '') next = item
     else if (key === 'url' || key === 'image_url' || key === 'file_url') next = url(item, ctx)
     else if (key === 'file_data') next = item.toLowerCase().startsWith('data:') ? url(item, ctx) : fileData(item, ctx.fn)
-    // input_audio.data, source.data of a picture — as is only when it is base64 and a binary kind is given next to it.
-    else if (key === 'data') {
-      const bytes = binaryKind(out, entries) ? base64Decode(item) : null
-      const format = entries.find(([k]) => k === 'format')?.[1]
-      const raw = format === 'pcm16' || format === 'g711_ulaw' || format === 'g711_alaw'
-      if (bytes === null) next = ctx.fn(item)
-      else if (raw && !utf8(bytes).valid) next = item
-      else next = maskMediaBytes(item, bytes, ctx.fn)
-    } else if (typeof key === 'string' && KEEP_KEYS.has(key) && TOKEN.test(item)) next = token(item, ctx)
+    else if (typeof key === 'string' && KEEP_KEYS.has(key) && TOKEN.test(item)) next = token(item, ctx)
     else next = ctx.fn(item)
     Object.defineProperty(out, k, { value: next, enumerable: true, writable: true, configurable: true })
   }
@@ -172,18 +164,29 @@ function media(value: unknown, ctx: Ctx, depth: number): unknown {
 
 const AUDIO_FORMATS = new Set(['wav', 'mp3', 'mpeg', 'ogg', 'oga', 'opus', 'flac', 'm4a', 'aac', 'webm', 'pcm16', 'g711_ulaw', 'g711_alaw'])
 
-/**
- * A binary kind of the content is given next to `data`: media_type / mime_type / mime — a raster picture, a sound,
- * a PDF; format — an audio format (input_audio). Fields already walked are taken from `done`, the rest as they came.
- */
-function binaryKind(done: Record<string, unknown>, entries: Array<[string, unknown]>): boolean {
-  const get = (key: string): unknown => Object.hasOwn(done, key) ? done[key] : entries.find(([k]) => k === key)?.[1]
-  for (const key of ['media_type', 'mime_type', 'mime']) {
-    const v = get(key)
-    if (typeof v === 'string' && mime(v) === 'binary') return true
+function declaresBase64(source: Record<string, unknown>): boolean {
+  return [source.type, source.encoding].some(value => typeof value === 'string' && value.trim().toLowerCase() === 'base64')
+}
+
+/** Encoded media must have a supported kind. Never send an uninspected base64 string to the provider. */
+function mediaData(data: unknown, source: Record<string, unknown>, fn: Fn): string {
+  if (typeof data !== 'string') throw new MaskError('encoded media data is not a string')
+  const declared = declaresBase64(source)
+  const type = source.media_type ?? source.mime_type ?? source.mime
+  const format = typeof source.format === 'string' ? source.format.toLowerCase() : ''
+  const kind = typeof type === 'string' && type.trim() !== '' ? mime(type) : AUDIO_FORMATS.has(format) ? 'binary' : null
+  const bytes = base64Decode(data)
+  if (kind === null && (declared || (data !== '' && bytes !== null))) throw new MaskError('encoded media data needs a supported media type')
+  if (declared && bytes === null) throw new MaskError('media data is not base64')
+  if (kind === 'text' && declared && bytes !== null) {
+    const decoded = utf8(bytes)
+    if (!decoded.valid) throw new MaskError('encoded media text is not UTF-8')
+    const masked = fn(decoded.text)
+    return masked === decoded.text ? data : Buffer.from(masked, 'utf8').toString('base64')
   }
-  const format = get('format')
-  return typeof format === 'string' && AUDIO_FORMATS.has(format.toLowerCase())
+  if (kind !== 'binary' || bytes === null) return fn(data)
+  if (['pcm16', 'g711_ulaw', 'g711_alaw'].includes(format) && !utf8(bytes).valid) return data
+  return maskMediaBytes(data, bytes, fn)
 }
 
 /**

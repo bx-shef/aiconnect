@@ -328,8 +328,21 @@ describe('privacy: what the vectors mean', () => {
       expect([one({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } }).source.data,
         one({ type: 'input_audio', input_audio: { data: 'UklGRiQAAABXQVZF', format: 'wav' } }).input_audio.data]).toEqual([png, 'UklGRiQAAABXQVZF'])
       expect([noSecret(one({ type: 'file', source: { type: 'text', media_type: 'text/plain', data: secret } }).source.data),
-        noSecret(one({ type: 'image', source: { type: 'base64', data: secret } }).source.data),
+        refused({ type: 'image', source: { type: 'base64', data: secret } }),
         noSecret(one({ type: 'input_audio', input_audio: { data: secret, format: 'wav' } }).input_audio.data)]).toEqual([true, true, true])
+    })
+
+    it('refuses encoded media data when its kind is missing or unsupported', () => {
+      const data = b64(secret)
+      for (const source of [
+        { type: 'base64', data }, { encoding: 'base64', data }, { data },
+        { data, type: 'base64', media_type: 'application/zip' },
+        { data, mime_type: 'application/octet-stream' }, { data: [data], type: 'base64' },
+        { type: 'base64', media_type: 'image/png', data: data + '!' }
+      ]) expect(refused({ type: 'image', source })).toBe(true)
+      const encoded = one({ type: 'file', source: { data, type: 'base64', media_type: 'text/plain' } }).source.data
+      expect(Buffer.from(encoded, 'base64').toString('utf8')).toBe(hidden)
+      expect(refused({ type: 'file', source: { type: 'base64', mime: 'text/plain', data: b64(bytes(0xFF)) } })).toBe(true)
     })
 
     it('checks decoded text even when a binary media type or audio format is declared', () => {
