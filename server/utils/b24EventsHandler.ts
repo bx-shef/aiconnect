@@ -55,12 +55,17 @@ export async function handleB24Event(rawBody: string, deps: EventDeps): Promise<
   if (code !== B24_EVENT_INSTALL && code !== B24_EVENT_UNINSTALL) {
     return { status: 200, body: { ok: true, ignored: code || 'empty' } }
   }
+  // Keep requests above the public endpoint's limit out of the log.
+  if (deps.allowEvent && !deps.allowEvent()) return { status: 429, body: { error: 'too many install events' } }
   // code is restricted to the two lifecycle events above; error is supplied only by this handler.
   const reject = (status: number, error: string): EventResult => {
-    warn(`event=${code} status=${status} reason=${error}`)
+    try {
+      warn(`event=${code} status=${status} reason=${error}`)
+    } catch {
+      // A log sink failure must not change the response to the portal.
+    }
     return { status, body: { error } }
   }
-  if (deps.allowEvent && !deps.allowEvent()) return reject(429, 'too many install events')
 
   let auth
   let domain: string

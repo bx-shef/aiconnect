@@ -96,11 +96,12 @@ describe('события, которые мы не обрабатываем', ()
     expect(d.warnings.join('\n')).toMatch(/verification capacity/)
   })
 
-  it('лимит установок исчерпан — 429, в OAuth не ходим, ничего не пишем', async () => {
+  it('лимит установок исчерпан — 429 без записи в журнал или обращения к OAuth', async () => {
     const d = deps({ allowEvent: () => false })
     expect(await handleB24Event(body('ONAPPINSTALL', installAuth), d)).toEqual({ status: 429, body: { error: 'too many install events' } })
     expect(d.refresh).not.toHaveBeenCalled()
     expect(d.kv.data.size).toBe(0)
+    expect(d.warnings).toEqual([])
   })
 })
 
@@ -110,6 +111,18 @@ describe('установка (ONAPPINSTALL)', () => {
     const result = await handleB24Event(body('ONAPPUNINSTALL', installAuth), d)
     expect(result.status).toBe(403)
     expect(d.warnings).toEqual(['event=ONAPPUNINSTALL status=403 reason=application_token forbidden'])
+  })
+
+  it('preserves the uninstall response when the diagnostic sink throws', async () => {
+    const d = deps({
+      envToken: 'expected-secret',
+      warn: () => {
+        throw new Error('sink unavailable')
+      }
+    })
+    expect(await handleB24Event(body('ONAPPUNINSTALL', installAuth), d)).toEqual({
+      status: 403, body: { error: 'application_token forbidden' }
+    })
   })
 
   it('сохраняет РОТИРОВАННЫЕ токены и домен из гранта; в журнале нет токенов', async () => {
