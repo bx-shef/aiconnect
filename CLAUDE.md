@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> Last reviewed: 2026-12-09
+> Last reviewed: 2026-12-11
 
 Приложение Битрикс24 **`shef.aiconnect`** — **шпион протокола BitrixGPT**: регистрирует в
 облачном портале сторонний AI-движок (`ai.engine.register`, коды `sh_aiconnect_spy_<category>`) и
@@ -8,8 +8,8 @@
 bx-shef/toolsai-mcp#155. Подключение своей модели клиента — отдельное облачное приложение, не здесь.
 
 **Правила процесса — [`docs/AGENT_RULES.md`](docs/AGENT_RULES.md): они главнее этого файла.**
-Коротко: в `main` только через PR; собрал или доработал PR — `/code-review`, по триггерам §3.1 —
-панель из пяти сабагентов (`.claude/agents/reviewer-*`, навык `review-panel`); мерж — навык `merge-pr`.
+В `main` изменения идут через PR. Роли независимых проверяющих и порядок повторной проверки описаны
+в §3. Перед push и мержем проверьте, запускает ли действие публикацию или выкатку (§4.1).
 
 **План — [`docs/PLAN.md`](docs/PLAN.md)**, исследование протокола —
 [`docs/RESEARCH.md`](docs/RESEARCH.md), срез — [`docs/project-map.md`](docs/project-map.md).
