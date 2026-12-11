@@ -25,9 +25,9 @@ it('leaves an unchanged record unconfirmed after the bounded wait', async () => 
   expect(read).toHaveBeenCalledTimes(6)
 })
 
-it('never confirms installation if the prior record could not be checked', async () => {
+it.each([null, -1])('never confirms installation from an invalid baseline (%s)', async (baseline) => {
   const read = vi.fn()
-  expect(await observeInstallRecord(null, read)).toBe('pending')
+  expect(await observeInstallRecord(baseline, read)).toBe('pending')
   expect(read).not.toHaveBeenCalled()
 })
 

@@ -5,7 +5,7 @@ export async function observeInstallRecord(
   baseline: number | null,
   read: () => Promise<number | null>
 ): Promise<'confirmed' | 'pending'> {
-  if (baseline === null || !Number.isSafeInteger(baseline)) return 'pending'
+  if (baseline === null || !Number.isSafeInteger(baseline) || baseline < 0) return 'pending'
   for (const delay of delays) {
     const current = await read().catch(() => 0)
     if (current === null) return 'pending'
