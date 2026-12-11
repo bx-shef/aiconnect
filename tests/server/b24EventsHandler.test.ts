@@ -105,6 +105,13 @@ describe('события, которые мы не обрабатываем', ()
 })
 
 describe('установка (ONAPPINSTALL)', () => {
+  it('logs a rejected uninstall without including untrusted auth fields', async () => {
+    const d = deps({ envToken: 'expected-secret' })
+    const result = await handleB24Event(body('ONAPPUNINSTALL', installAuth), d)
+    expect(result.status).toBe(403)
+    expect(d.warnings).toEqual(['event=ONAPPUNINSTALL status=403 reason=application_token forbidden'])
+  })
+
   it('сохраняет РОТИРОВАННЫЕ токены и домен из гранта; в журнале нет токенов', async () => {
     const d = deps()
     const res = await handleB24Event(body('ONAPPINSTALL', installAuth), d)

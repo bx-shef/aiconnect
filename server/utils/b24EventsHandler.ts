@@ -55,7 +55,12 @@ export async function handleB24Event(rawBody: string, deps: EventDeps): Promise<
   if (code !== B24_EVENT_INSTALL && code !== B24_EVENT_UNINSTALL) {
     return { status: 200, body: { ok: true, ignored: code || 'empty' } }
   }
-  if (deps.allowEvent && !deps.allowEvent()) return { status: 429, body: { error: 'too many install events' } }
+  // code is restricted to the two lifecycle events above; error is supplied only by this handler.
+  const reject = (status: number, error: string): EventResult => {
+    warn(`event=${code} status=${status} reason=${error}`)
+    return { status, body: { error } }
+  }
+  if (deps.allowEvent && !deps.allowEvent()) return reject(429, 'too many install events')
 
   let auth
   let domain: string
@@ -64,13 +69,13 @@ export async function handleB24Event(rawBody: string, deps: EventDeps): Promise<
     // Дальше везде — ЧИСТЫЙ хост из гарда, а не сырой ввод: по нему же ищет frameAuth.
     domain = assertPortalHost(auth.domain, deps.env)
   } catch {
-    return { status: 400, body: { error: 'malformed event' } }
+    return reject(400, 'malformed event')
   }
 
   if (code === B24_EVENT_UNINSTALL) {
     const stored = await getPortal(deps.kv, auth.memberId)
     const verdict = appTokenVerdict({ isInstall: false, incoming: auth.applicationToken, envToken: deps.envTokenFor?.(domain) ?? deps.envToken, storedToken: stored?.applicationToken })
-    if (verdict !== 'accept') return { status: verdict === 'unconfigured' ? 503 : 403, body: { error: `application_token ${verdict}` } }
+    if (verdict !== 'accept') return reject(verdict === 'unconfigured' ? 503 : 403, `application_token ${verdict}`)
     // Удалили приложение — не держим о портале ничего.
     await removePortal(deps.kv, auth.memberId)
     log(`uninstall member_id=${auth.memberId}`)
@@ -78,7 +83,7 @@ export async function handleB24Event(rawBody: string, deps: EventDeps): Promise<
   }
 
   const verdict = appTokenVerdict({ isInstall: true, incoming: auth.applicationToken, envToken: deps.envTokenFor?.(domain) ?? deps.envToken })
-  if (verdict !== 'accept') return { status: 403, body: { error: `application_token ${verdict}` } }
+  if (verdict !== 'accept') return reject(403, `application_token ${verdict}`)
 
   // ⚠ Fail-closed без реквизитов OAuth. Замер 2026-09-24 (docs/B24_EVENTS.md): без сверки
   // повторная «установка» с тем же member_id и ЧУЖИМИ токенами перезаписывала токены портала.
