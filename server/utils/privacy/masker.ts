@@ -22,6 +22,8 @@ export class MaskError extends Error {
   }
 }
 
+const foldName = (value: string): string => value.toLowerCase().replace(/ё/g, 'е')
+
 const NAME_WORD_SPLIT = /[ -]/u
 
 /**
@@ -60,7 +62,8 @@ export class Vault {
   learn(word: string, key: string): void {
     if (this.known.has(word)) return
     this.known.set(word, key)
-    const [stem, endings] = wordForms(word)
+    const [rawStem, endings] = wordForms(word)
+    const stem = foldName(rawStem)
     this.forms.set(word, { n: this.forms.size, re: endings === '' ? null : new RegExp('^' + escapeRx(stem) + endings + '$', 'u') })
     const list = this.stems.get(stem)
     if (list === undefined) this.stems.set(stem, [word])
@@ -75,6 +78,7 @@ export class Vault {
    */
   formsOf(word: string): string[] {
     if (this.known.size === 0) return []
+    word = foldName(word)
     const chars = Array.from(word)
     const candidates: Array<{ n: number, known: string }> = []
     const seen = new Set<string>()
@@ -89,7 +93,7 @@ export class Vault {
     const out: string[] = []
     for (const { known } of candidates) {
       const re = this.forms.get(known)!.re
-      if (re === null ? known === word : re.test(word)) out.push(known)
+      if (re === null ? foldName(known) === word : re.test(word)) out.push(known)
     }
     return out
   }
@@ -338,7 +342,7 @@ export function wordForms(word: string): [string, string] {
   const stem = chars.slice(0, -1).join('')
   const last = chars[chars.length - 1]
   if (last === 'а' || last === 'я') return [stem, '(?:а|я|ы|и|е|у|ю|ой|ей)']
-  if (last === 'й' || last === 'ь') return [stem, '(?:й|ь|я|ю|ем|ём|е|и)']
+  if (last === 'й' || last === 'ь') return [stem, '(?:й|ь|я|ю|ем|ём|е|и|ью)']
   return [word, '(?:а|у|ом|ем|е|ы)?']
 }
 

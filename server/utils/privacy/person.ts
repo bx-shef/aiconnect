@@ -191,7 +191,7 @@ export function nominative(word: string, base: string | null, isFemale: boolean)
   m = /^(\p{Lu}\p{Ll}+(?:ов|ев|ёв|ин|ын))(?:а|у|ым|ом|е|ой|ую)?$/u.exec(word)
   if (m !== null) return m[1]! + (isFemale ? 'а' : '')
   m = /^(\p{Lu}\p{Ll}+(?:ск|цк))(?:ий|ого|ому|им|ом|ая|ой|ую)$/u.exec(word)
-  if (m !== null) return m[1]! + (isFemale ? 'ая' : 'ий')
+  if (m !== null) return !isFemale && word.endsWith('ой') ? word : m[1]! + (isFemale ? 'ая' : 'ий')
   return word
 }
 
@@ -211,7 +211,7 @@ function declineWord(w: string, isFemale: boolean, c: number): string {
   const firstName = dictionaryBase(lower(w)) !== null
   if (!firstName && /^\p{Lu}\p{Ll}+(?:ов|ев|ёв|ин|ын)$/u.test(w) && !isFemale) return table(w, ['', 'а', 'у', 'а', 'ым', 'е'])
   if (!firstName && /^\p{Lu}\p{Ll}+(?:ова|ева|ёва|ина|ына)$/u.test(w) && isFemale) return table(cut(w, 1), ['а', 'ой', 'ой', 'у', 'ой', 'ой'])
-  if (/(?:ский|цкий)$/u.test(w)) return table(cut(w, 2), ['ий', 'ого', 'ому', 'ого', 'им', 'ом'])
+  if (/(?:ск|цк)(?:ий|ой)$/u.test(w)) return table(cut(w, 2), ['ий', 'ого', 'ому', 'ого', 'им', 'ом'])
   if (/(?:ская|цкая)$/u.test(w)) return table(cut(w, 2), ['ая', 'ой', 'ой', 'ую', 'ой', 'ой'])
   if (Object.hasOwn(STEM, w)) return c === NOM ? w : STEM[w]! + ['', 'а', 'у', 'а', 'ом', 'е'][c]!
   if (w === 'Любовь') return ['Любовь', 'Любови', 'Любови', 'Любовь', 'Любовью', 'Любови'][c]!

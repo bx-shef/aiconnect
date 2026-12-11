@@ -301,14 +301,15 @@ const AFTER_SURNAME_OR_PATRONYMIC = rx(String.raw`^\s+(?:` + SURNAME + '|' + PAT
 const SURNAME_BEFORE = rx('(?:' + SURNAME + String.raw`)\s+$`)
 const PATRONYMIC_RE = rx(BOUND + PATRONYMIC + WORD_END)
 const WORD_BEFORE_PATRONYMIC = rx(BOUND + String.raw`(\p{Lu}\p{Ll}+)\s+$`, 'd')
-const SURNAME_WORD = rx(String.raw`(?i:фамили[яиюей]\p{L}*)[\s:,—\-]+(\p{Lu}\p{Ll}+)`)
+const SURNAME_WORD = rx(String.raw`(?i:фамили[яиюей]\p{L}*)[\s:,—\-]+(\p{Lu}\p{Ll}+(?:-\p{Lu}\p{Ll}+)*)`)
+const CLIENT_PAIR = rx(BOUND + String.raw`(?i:клиент(?:ка)?)[ \t]+(\p{Lu}\p{Ll}+)[ \t]+(\p{Lu}\p{Ll}+)` + WORD_END)
 const CARD_FIELD = rx(BOUND + String.raw`(?i:имя|отчество|фамилия|фио|ф\.и\.о\.)\s*[:—\-]\s*((?:\p{Lu}\p{Ll}+\s+){0,2}\p{Lu}\p{Ll}+)`)
 const CAPITAL_WORD = rx(String.raw`\p{Lu}\p{Ll}+`)
 const DATA_FIELD = rx(String.raw`"(?i:last_?name|second_?name|first_?name|full_?name|user_?name|responsible_?name|fio)"\s*:\s*"((?:\p{Lu}\p{Ll}+[\s\-]+){0,2}\p{Lu}\p{Ll}+)"`)
 const NAME_BEFORE_SIBLING = rx(String.raw`"(?i:name)"\s*:\s*"(\p{Lu}\p{Ll}+)"(?=[^{}]{0,300}"(?i:last_?name|second_?name)"\s*:\s*"[^"])`)
 const NAME_AFTER_SIBLING = rx(String.raw`"(?i:last_?name|second_?name)"\s*:\s*"[^"][^{}]{0,300}?"(?i:name)"\s*:\s*"(\p{Lu}\p{Ll}+)"`)
-const SURNAME_AFTER_NAME = rx(String.raw`^\s+(` + SURNAME + ')' + WORD_END, 'd')
-const SURNAME_BEFORE_NAME = rx(BOUND + '(' + SURNAME + String.raw`)\s+$`, 'd')
+const SURNAME_AFTER_NAME = rx(String.raw`^\s+(` + SURNAME + String.raw`(?:-\p{Lu}\p{Ll}+)*)` + WORD_END, 'd')
+const SURNAME_BEFORE_NAME = rx(BOUND + String.raw`((?:\p{Lu}\p{Ll}+-)*` + SURNAME + String.raw`)\s+$`, 'd')
 
 const detectName: Detector = (text) => {
   const out: Span[] = []
@@ -349,8 +350,15 @@ const detectName: Detector = (text) => {
     }
   }
   for (const m of matchAll(SURNAME_WORD, text)) {
-    if (notPerson(m[1]!)) continue
-    out.push(span(m.indices![1]![0], m[1]!, KIND.NAME, lower(m[1]!), w))
+    for (const word of matchAll(CAPITAL_WORD, m[1]!)) {
+      if (!notPerson(word[0])) out.push(span(m.indices![1]![0] + word.index, word[0], KIND.NAME, lower(word[0]), w))
+    }
+  }
+  for (const m of matchAll(CLIENT_PAIR, text)) {
+    for (const i of [1, 2]) {
+      const word = m[i]!
+      if (!notPerson(word) && !plain(word)) out.push(span(m.indices![i]![0], word, KIND.NAME, lower(base(word) ?? word), w))
+    }
   }
   // Card fields: "Имя: Гульнара", "ФИО: Абдрахманова Гульнара Ринатовна" — up to three capitalised words.
   // Data fields: "LAST_NAME":"Абдрахманова", "lastName": "Петров", "fullName":"Анна Ким" — up to three capitalised words.
@@ -384,13 +392,17 @@ export function surnamesNear(text: string, names: Span[]): Span[] {
   for (const name of names) {
     const suffix = after(text, name.end, 60)
     const next = SURNAME_AFTER_NAME.exec(suffix)
-    if (next !== null && !plain(next[1]!)) {
-      out.push(span(name.end + next.indices![1]![0], next[1]!, KIND.NAME, lower(next[1]!), w))
+    if (next !== null) {
+      for (const word of matchAll(CAPITAL_WORD, next[1]!)) {
+        if (!plain(word[0])) out.push(span(name.end + next.indices![1]![0] + word.index, word[0], KIND.NAME, lower(word[0]), w))
+      }
     }
     const prefix = before(text, name.start, 60)
     const prev = SURNAME_BEFORE_NAME.exec(prefix)
-    if (prev !== null && !plain(prev[1]!)) {
-      out.push(span(name.start - prefix.length + prev.indices![1]![0], prev[1]!, KIND.NAME, lower(prev[1]!), w))
+    if (prev !== null) {
+      for (const word of matchAll(CAPITAL_WORD, prev[1]!)) {
+        if (!plain(word[0])) out.push(span(name.start - prefix.length + prev.indices![1]![0] + word.index, word[0], KIND.NAME, lower(word[0]), w))
+      }
     }
   }
   return out
