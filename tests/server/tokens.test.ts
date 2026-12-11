@@ -96,6 +96,15 @@ describe('хранилище установок', () => {
     expect((await getPortal(kv, 'm1'))?.applicationToken).toBe('app1')
   })
 
+  it('advances the installation marker only when an installation is saved', async () => {
+    const kv = memoryKv()
+    await saveInstall(kv, install, 1000)
+    await updateTokens(kv, 'm1', { accessToken: 'AT2', refreshToken: 'RT2', expiresAt: 5000 })
+    expect((await getPortal(kv, 'm1'))?.lastInstallAt).toBe(1000)
+    await saveInstall(kv, install, 1000)
+    expect(await getPortal(kv, 'm1')).toMatchObject({ installedAt: 1000, lastInstallAt: 1001 })
+  })
+
   it('обновление токенов не воскрешает удалённый портал', async () => {
     const kv = memoryKv()
     await updateTokens(kv, 'ghost', { accessToken: 'x', refreshToken: 'y', expiresAt: 1 })
