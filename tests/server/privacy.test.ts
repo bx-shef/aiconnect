@@ -15,7 +15,7 @@ import { matchAll, rx, translate } from '../../server/utils/privacy/pattern'
 // `php tools/privacy-vectors.php --update`); the file is copied here byte for byte.
 // The hash below is the hash of the canonical file: a local edit of the copy turns this test red,
 // a new canonical file means updating the port until every case passes and then the hash.
-const VECTORS_SHA256 = '928e3d3c15a8e2b7cf639ab521cd30d1e0c1a5f83917058002a4d8f645cdc9a6'
+const VECTORS_SHA256 = 'fe892e8d101e6a4c7142a08ce0cdf96192bae3c8ab283f9850d9192aa0ab5b2b'
 
 interface MaskCase { name: string, text: string, masked: string, map: Record<string, string>, stats: Record<string, number>, residual: Record<string, number> }
 interface UnmaskCase { name: string, text: string, map: Record<string, string>, json?: boolean, restored: string }
@@ -29,10 +29,10 @@ const vectors = JSON.parse(raw.toString('utf8')) as Vectors
 describe('privacy: shared vectors', () => {
   it('the fixture is the canonical file', () => {
     expect(createHash('sha256').update(raw).digest('hex')).toBe(VECTORS_SHA256)
-    expect(vectors.version).toBe(6)
+    expect(vectors.version).toBe(7)
     // Exact sizes: a section that silently lost its cases would leave the run green.
     const sizes = Object.fromEntries((['mask', 'limits', 'unmask', 'answer', 'stream', 'messages'] as const).map(k => [k, vectors[k].length]))
-    expect(sizes).toEqual({ mask: 113, limits: 7, unmask: 16, answer: 6, stream: 10, messages: 15 })
+    expect(sizes).toEqual({ mask: 120, limits: 7, unmask: 16, answer: 6, stream: 10, messages: 17 })
   })
 
   describe.each(['mask', 'limits'] as const)('%s', (section) => {
@@ -328,12 +328,44 @@ describe('privacy: what the vectors mean', () => {
       expect([one({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } }).source.data,
         one({ type: 'input_audio', input_audio: { data: 'UklGRiQAAABXQVZF', format: 'wav' } }).input_audio.data]).toEqual([png, 'UklGRiQAAABXQVZF'])
       expect([noSecret(one({ type: 'file', source: { type: 'text', media_type: 'text/plain', data: secret } }).source.data),
-        noSecret(one({ type: 'image', source: { type: 'base64', data: secret } }).source.data),
+        refused({ type: 'image', source: { type: 'base64', data: secret } }),
         noSecret(one({ type: 'input_audio', input_audio: { data: secret, format: 'wav' } }).input_audio.data)]).toEqual([true, true, true])
+    })
+
+    it('refuses encoded media data when its kind is missing or unsupported', () => {
+      const data = b64(secret)
+      for (const source of [
+        { type: 'base64', data }, { encoding: 'base64', data }, { data },
+        { data, type: 'base64', media_type: 'application/zip' },
+        { data, mime_type: 'application/octet-stream' }, { data: [data], type: 'base64' },
+        { type: 'base64', media_type: 'image/png', data: data + '!' }
+      ]) expect(refused({ type: 'image', source })).toBe(true)
+      const encoded = one({ type: 'file', source: { data, type: 'base64', media_type: 'text/plain' } }).source.data
+      expect(Buffer.from(encoded, 'base64').toString('utf8')).toBe(hidden)
+      expect(refused({ type: 'file', source: { type: 'base64', mime: 'text/plain', data: b64(bytes(0xFF)) } })).toBe(true)
+    })
+
+    it('checks decoded text even when a binary media type or audio format is declared', () => {
+      for (const prefix of ['%PDF-1.4 ', 'GIF89a ', 'ID3 ']) {
+        const data = b64(prefix + secret)
+        const result = one({ type: 'image', source: { media_type: 'image/png', data } }).source.data
+        expect(Buffer.from(result, 'base64').toString('utf8')).toBe(prefix + hidden)
+      }
+      const url = 'data:image/png,' + encodeURIComponent(secret)
+      expect(decodeURIComponent(one({ type: 'image_url', image_url: { url } }).image_url.url)).toBe('data:image/png,' + hidden)
+      expect(refused({ type: 'image_url', image_url: { url: 'data:image/png,%FF%00' } })).toBe(true)
+      for (const format of ['pcm16', 'g711_ulaw', 'g711_alaw']) {
+        const raw = b64(bytes(0xFE, 0x20))
+        expect(one({ type: 'input_audio', input_audio: { data: raw, format } }).input_audio.data).toBe(raw)
+        const encoded = one({ type: 'input_audio', input_audio: { data: b64(secret), format } }).input_audio.data
+        expect(Buffer.from(encoded, 'base64').toString('utf8')).toBe(hidden)
+      }
     })
 
     it('file_data without a data prefix: a binary file by its first bytes as is, UTF-8 text masked, anything else refused', () => {
       const pdf = b64(Buffer.concat([Buffer.from('%PDF-1.4\n%'), Buffer.from([0xE2, 0xE3, 0xCF, 0xD3, 0x0A])]))
+      const asciiPdf = b64('%PDF-1.4\n1 0 obj\n(qa@example.test)\nendobj\n%%EOF')
+      expect(one({ type: 'file', file: { file_data: asciiPdf } }).file.file_data).toBe(asciiPdf)
       const mp3 = b64(bytes(0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0))
       const frame = b64(bytes(0xFF, 0xFB, 0x90, 0x00))
       const webp = b64(Buffer.concat([Buffer.from('RIFF'), Buffer.from([0, 0, 0, 0]), Buffer.from('WEBPVP8 ')]))
@@ -359,8 +391,8 @@ describe('privacy: what the vectors mean', () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const tok = new Shield().mask<any>([{ role: 'user', name: '8-029-123-45-67', content: 'ок' },
         { role: 'assistant', content: null, tool_calls: [{ id: 'call_80291234567', type: 'function', function: { name: 'crm_find', arguments: '{}' } }] },
-        { role: 'tool', tool_call_id: 'call_80291234567', content: 'ок' }])
-      expect([/^n[a-p]{12}$/.test(tok[1].name), /[0-9]{7}/.test(tok[2].tool_calls[0].id), tok[3].tool_call_id === tok[2].tool_calls[0].id,
+        { role: 'tool', tool_call_id: 'call_80291234567', content: 'ок' }]).filter(m => m.role !== 'system')
+      expect([tok[0].name === 'author_1', /[0-9]{7}/.test(tok[1].tool_calls[0].id), tok[2].tool_call_id === tok[1].tool_calls[0].id,
         new Shield().mask([{ role: 'tool', tool_call_id: 'call_123456', content: 'ок' }])[0]!.tool_call_id]).toEqual([true, false, true, 'call_123456'])
       // A token in which the rules found something is replaced whole, not with a tag: an Anthropic id takes only ^[a-zA-Z0-9_-]+$.
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -593,8 +625,8 @@ describe('privacy: pattern dialect and the setting', () => {
     expect(vault.formsOf('Гульнару')).toEqual(['Гульнара', 'Гульнар'])
     expect(vault.formsOf('Абдрахмановыми')).toEqual(['Абдрахманова'])
     expect(vault.formsOf('Кимом')).toEqual(['Ким'])
-    expect(vault.formsOf('ким')).toEqual(['ким'])
-    expect([vault.formsOf('кима'), vault.formsOf('Гульна'), vault.formsOf('Гульнарище'), vault.formsOf('Петрова')]).toEqual([[], [], [], []])
+    expect(vault.formsOf('ким')).toEqual(['Ким', 'ким'])
+    expect([vault.formsOf('кима'), vault.formsOf('Гульна'), vault.formsOf('Гульнарище'), vault.formsOf('Петрова')]).toEqual([['Ким'], [], [], []])
   })
 
   // Thousands of people with a SHARED surname or patronymic (review of toolsai#823): the candidates for one person

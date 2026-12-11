@@ -69,7 +69,7 @@ const INT_KEY = /^(?:0|-?[1-9][0-9]{0,17})$/
 type Fn = (text: string) => string
 
 /** What a walk over one message needs: the masking function and the key of the request (token()). */
-interface Ctx { fn: Fn, salt: Buffer }
+interface Ctx { fn: Fn, salt: Buffer, authors: Map<string, string> }
 
 /**
  * Value of a field: a string is masked, an object or a list is walked. In an envelope service tokens, parts with
@@ -92,6 +92,12 @@ function field(owner: unknown, key: string | number, item: unknown, ctx: Ctx, en
   const intKey = typeof key === 'number' || INT_KEY.test(key)
   if (envelope && !intKey) {
     const name = key as string
+    if (depth === 0 && name === 'name' && typeof item === 'string' && item !== '' && isObject(owner)
+      && owner.role !== 'tool' && owner.role !== 'function') {
+      const alias = ctx.authors.get(item) ?? 'author_' + (ctx.authors.size + 1)
+      ctx.authors.set(item, alias)
+      return alias
+    }
     if (KEEP_KEYS.has(name) && (typeof item === 'number' || typeof item === 'boolean' || item === null)) return item
     if (KEEP_KEYS.has(name) && typeof item === 'string' && TOKEN.test(item)) return token(item, ctx)
     const type = isObject(owner) && typeof owner.type === 'string' ? owner.type : null
@@ -138,19 +144,17 @@ function opaque(key: string, type: string | null, parent: string | null): boolea
  */
 function media(value: unknown, ctx: Ctx, depth: number): unknown {
   if (depth > MAX_DEPTH) throw new MaskError('message is nested deeper than ' + MAX_DEPTH)
-  // Built field by field: `data` looks at the kind next to it as the canon does (the fields before it already done).
   const list = Array.isArray(value)
   const out: Record<string, unknown> = {}
   const entries: Array<[string, unknown]> = list ? (value as unknown[]).map((item, i) => [String(i), item]) : Object.entries(value as Record<string, unknown>)
   for (const [k, item] of entries) {
     const key: string | number = list || INT_KEY.test(k) ? Number(k) : k
     let next: unknown
-    if (Array.isArray(item) || isObject(item)) next = media(item, ctx, depth + 1)
+    if (key === 'data' && isObject(value) && (typeof item === 'string' || declaresBase64(value))) next = mediaData(item, value, ctx.fn)
+    else if (Array.isArray(item) || isObject(item)) next = media(item, ctx, depth + 1)
     else if (typeof item !== 'string' || item === '') next = item
     else if (key === 'url' || key === 'image_url' || key === 'file_url') next = url(item, ctx)
     else if (key === 'file_data') next = item.toLowerCase().startsWith('data:') ? url(item, ctx) : fileData(item, ctx.fn)
-    // input_audio.data, source.data of a picture — as is only when it is base64 and a binary kind is given next to it.
-    else if (key === 'data') next = binaryKind(out, entries) && base64Decode(item) !== null ? item : ctx.fn(item)
     else if (typeof key === 'string' && KEEP_KEYS.has(key) && TOKEN.test(item)) next = token(item, ctx)
     else next = ctx.fn(item)
     Object.defineProperty(out, k, { value: next, enumerable: true, writable: true, configurable: true })
@@ -160,18 +164,29 @@ function media(value: unknown, ctx: Ctx, depth: number): unknown {
 
 const AUDIO_FORMATS = new Set(['wav', 'mp3', 'mpeg', 'ogg', 'oga', 'opus', 'flac', 'm4a', 'aac', 'webm', 'pcm16', 'g711_ulaw', 'g711_alaw'])
 
-/**
- * A binary kind of the content is given next to `data`: media_type / mime_type / mime — a raster picture, a sound,
- * a PDF; format — an audio format (input_audio). Fields already walked are taken from `done`, the rest as they came.
- */
-function binaryKind(done: Record<string, unknown>, entries: Array<[string, unknown]>): boolean {
-  const get = (key: string): unknown => Object.hasOwn(done, key) ? done[key] : entries.find(([k]) => k === key)?.[1]
-  for (const key of ['media_type', 'mime_type', 'mime']) {
-    const v = get(key)
-    if (typeof v === 'string' && mime(v) === 'binary') return true
+function declaresBase64(source: Record<string, unknown>): boolean {
+  return [source.type, source.encoding].some(value => typeof value === 'string' && value.trim().toLowerCase() === 'base64')
+}
+
+/** Encoded media must have a supported kind. Never send an uninspected base64 string to the provider. */
+function mediaData(data: unknown, source: Record<string, unknown>, fn: Fn): string {
+  if (typeof data !== 'string') throw new MaskError('encoded media data is not a string')
+  const declared = declaresBase64(source)
+  const type = source.media_type ?? source.mime_type ?? source.mime
+  const format = typeof source.format === 'string' ? source.format.toLowerCase() : ''
+  const kind = typeof type === 'string' && type.trim() !== '' ? mime(type) : AUDIO_FORMATS.has(format) ? 'binary' : null
+  const bytes = base64Decode(data)
+  if (kind === null && (declared || (data !== '' && bytes !== null))) throw new MaskError('encoded media data needs a supported media type')
+  if (declared && bytes === null) throw new MaskError('media data is not base64')
+  if (kind === 'text' && declared && bytes !== null) {
+    const decoded = utf8(bytes)
+    if (!decoded.valid) throw new MaskError('encoded media text is not UTF-8')
+    const masked = fn(decoded.text)
+    return masked === decoded.text ? data : Buffer.from(masked, 'utf8').toString('base64')
   }
-  const format = get('format')
-  return typeof format === 'string' && AUDIO_FORMATS.has(format.toLowerCase())
+  if (kind !== 'binary' || bytes === null) return fn(data)
+  if (['pcm16', 'g711_ulaw', 'g711_alaw'].includes(format) && !utf8(bytes).valid) return data
+  return maskMediaBytes(data, bytes, fn)
 }
 
 /**
@@ -193,7 +208,11 @@ function mime(type: string): 'binary' | 'text' | null {
 function fileData(data: string, fn: Fn): string {
   const bytes = base64Decode(data)
   if (bytes === null) throw new MaskError('file_data is not base64')
-  if (magic(bytes)) return data
+  return maskMediaBytes(data, bytes, fn)
+}
+
+function maskMediaBytes(data: string, bytes: Uint8Array, fn: Fn): string {
+  if (binaryPayload(bytes)) return data
   const { text, valid } = utf8(bytes)
   if (!valid) throw new MaskError('file_data is neither a known binary file nor UTF-8 text')
   const masked = fn(text)
@@ -206,11 +225,25 @@ const startsWith = (bytes: Uint8Array, prefix: number[] | string, at = 0): boole
 }
 
 /** The first bytes of a binary file of a known kind: PDF, PNG, JPEG, GIF, WEBP, WAV, MP3, OGG, FLAC. */
-function magic(bytes: Uint8Array): boolean {
-  return startsWith(bytes, '%PDF-') || startsWith(bytes, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) || startsWith(bytes, [0xFF, 0xD8, 0xFF])
-    || startsWith(bytes, 'GIF87a') || startsWith(bytes, 'GIF89a')
+function binaryPayload(bytes: Uint8Array): boolean {
+  if (startsWith(bytes, '%PDF-')) {
+    const header = Buffer.from(bytes.subarray(0, 32)).toString('latin1')
+    if (!/^%PDF-[12]\.[0-9][\r\n]/.test(header)) return false
+    if (/^%PDF-[^\r\n]+[\r\n]+%[\x80-\xFF]{4}/.test(header)) return true
+    let end = bytes.length
+    while (end > 0 && [0, 9, 10, 11, 13, 32].includes(bytes[end - 1]!)) end--
+    return end >= 5 && startsWith(bytes, '%%EOF', end - 5)
+  }
+  if (startsWith(bytes, 'ID3')) {
+    return bytes.length >= 10 && bytes[3]! >= 2 && bytes[3]! <= 4 && bytes[4]! < 255
+      && bytes.subarray(6, 10).every(byte => byte < 128)
+  }
+  if (startsWith(bytes, 'GIF87a') || startsWith(bytes, 'GIF89a')) {
+    return bytes.length >= 14 && bytes[bytes.length - 1] === 0x3B
+  }
+  return startsWith(bytes, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) || startsWith(bytes, [0xFF, 0xD8, 0xFF])
     || (startsWith(bytes, 'RIFF') && (startsWith(bytes, 'WEBP', 8) || startsWith(bytes, 'WAVE', 8)))
-    || startsWith(bytes, 'ID3') || (bytes.length > 1 && bytes[0] === 0xFF && (bytes[1]! & 0xE0) === 0xE0)
+    || (bytes.length > 1 && bytes[0] === 0xFF && (bytes[1]! & 0xE0) === 0xE0)
     || startsWith(bytes, 'OggS') || startsWith(bytes, 'fLaC')
 }
 
@@ -231,7 +264,7 @@ function utf8(bytes: Uint8Array): { text: string, valid: boolean } {
 }
 
 /** PHP `urldecode` (`plus`) / `rawurldecode`: %XX to bytes, "+" to a space for urldecode. */
-function percentDecode(value: string, plus: boolean): { text: string, valid: boolean } {
+function percentBytes(value: string, plus: boolean): Uint8Array {
   const bytes: number[] = []
   for (let i = 0; i < value.length; i++) {
     const ch = value[i]!
@@ -246,7 +279,7 @@ function percentDecode(value: string, plus: boolean): { text: string, valid: boo
       bytes.push(...Buffer.from(String.fromCodePoint(code), 'utf8'))
     }
   }
-  return utf8(Uint8Array.from(bytes))
+  return Uint8Array.from(bytes)
 }
 
 /** PHP `rawurlencode` (RFC 3986): everything but A-Z a-z 0-9 - _ . ~ as %XX of the UTF-8 bytes. */
@@ -281,17 +314,13 @@ function url(value: string, ctx: Ctx): string {
   if (data !== null) {
     const [, type, params, body] = data as unknown as [string, string, string, string]
     const kind = mime(type)
-    if (kind === 'binary') return value
     if (kind === null) throw new MaskError('data URL of unsupported type')
     const base64 = params.toLowerCase().includes(';base64')
-    let decoded: { text: string, valid: boolean } | null
-    if (base64) {
-      const bytes = base64Decode(body)
-      decoded = bytes === null ? null : utf8(bytes)
-    } else {
-      decoded = percentDecode(body, false)
-    }
-    if (decoded === null || !decoded.valid) throw new MaskError('data URL text is not base64 UTF-8')
+    const bytes = base64 ? base64Decode(body) : percentBytes(body, false)
+    if (bytes === null) throw new MaskError('data URL is not base64')
+    if (kind === 'binary' && binaryPayload(bytes)) return value
+    const decoded = utf8(bytes)
+    if (!decoded.valid) throw new MaskError('data URL text is not UTF-8')
     const masked = ctx.fn(decoded.text)
     if (masked === decoded.text) return value
     return 'data:' + type + params + ',' + (base64 ? Buffer.from(masked, 'utf8').toString('base64') : rawUrlEncode(masked))
@@ -321,7 +350,7 @@ function url(value: string, ctx: Ctx): string {
  */
 function component(part: string, fn: Fn, path: boolean): string {
   if (part === '') return part
-  const { text, valid } = percentDecode(part, !path)
+  const { text, valid } = utf8(percentBytes(part, !path))
   const masked = fn(text)
   return valid && masked === text ? part : rawUrlEncode(masked)
 }
@@ -340,10 +369,10 @@ function component(part: string, fn: Fn, path: boolean): string {
  *
  * @throws MaskError the message is nested deeper than MAX_DEPTH, or a file or a data URL is of an unknown kind
  */
-function texts<T>(message: T, apply: Fn, salt: Buffer): T {
+function texts<T>(message: T, apply: Fn, salt: Buffer, authors: Map<string, string>): T {
   // A broken string (a lone surrogate: a cut field) becomes "?", not a refusal of the whole request — as mb_scrub
   // in the canon: a provider would not take such a text anyway, the rest is masked as usual.
-  const ctx: Ctx = { fn: (text: string): string => apply(text.replace(LONE_SURROGATE, '?')), salt }
+  const ctx: Ctx = { fn: (text: string): string => apply(text.replace(LONE_SURROGATE, '?')), salt, authors }
   if (Array.isArray(message)) return message.map((item, i) => field(message, i, item, ctx, true, 0, null)) as T
   if (!isObject(message)) return walk(message, ctx, false, 0, null) as T
   const keys = Object.keys(message)
@@ -360,6 +389,7 @@ export class Shield {
   private readonly vault = new Vault()
   private readonly left: Record<string, number> = {}
   /** The key of the replacements of long digit runs in service values (token()): one per request. */
+  private readonly authors = new Map<string, string>()
   private readonly salt = randomBytes(32)
 
   /**
@@ -376,7 +406,7 @@ export class Shield {
       texts(message, (text) => {
         learn(text, this.vault)
         return text
-      }, this.salt)
+      }, this.salt, this.authors)
     }
     for (const message of messages) if (!instructions(message)) learnFrom(message)
     const dataNames = new Set(this.vault.names().values())
@@ -385,7 +415,7 @@ export class Shield {
       const result = mask(text, this.vault, instructions(message) ? dataNames : null)
       for (const [kind, count] of Object.entries(result.residual)) this.left[kind] = (this.left[kind] ?? 0) + count
       return result.text
-    }, this.salt))
+    }, this.salt, this.authors))
     if (this.vault.isEmpty()) return out
     const system = out.findIndex(m => isObject(m) && m.role === 'system' && typeof m.content === 'string')
     if (system === -1) return [{ role: 'system', content: NOTE } as T, ...out]
