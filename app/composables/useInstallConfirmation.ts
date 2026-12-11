@@ -1,6 +1,5 @@
 import { ApiError } from './useApi'
-
-const delays = [1000, 2000, 3000, 4000, 6000]
+import { observeInstallRecord } from '../utils/installConfirmation'
 
 export function useInstallConfirmation() {
   const b24 = useB24()
@@ -57,17 +56,14 @@ export function useInstallConfirmation() {
     }
     const age = Date.now() - attempt?.started
     if (!Number.isFinite(age) || age < 0 || age > 60_000) return
-    const { baseline } = attempt
-    if (baseline === null || !Number.isSafeInteger(baseline)) return 'pending'
-    for (const delay of [...delays, 0]) {
+    return observeInstallRecord(attempt.baseline, async () => {
       try {
-        if (await read() > baseline) return 'confirmed'
+        return await read()
       } catch (error) {
-        if (error instanceof ApiError && (error.status === 401 || error.status === 403)) return 'pending'
+        if (error instanceof ApiError && (error.status === 401 || error.status === 403)) return null
+        throw error
       }
-      if (delay) await new Promise(resolve => setTimeout(resolve, delay))
-    }
-    return 'pending'
+    })
   }
 
   return { beforeFinish, cancel, check }

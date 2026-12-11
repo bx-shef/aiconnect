@@ -1,70 +1,38 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { ApiError } from '../app/composables/useApi'
-import { useInstallConfirmation } from '../app/composables/useInstallConfirmation'
+import { observeInstallRecord } from '../app/utils/installConfirmation'
 
-function setup() {
-  const data = new Map<string, string>()
-  vi.stubGlobal('sessionStorage', {
-    getItem: (key: string) => data.get(key),
-    setItem: (key: string, value: string) => data.set(key, value),
-    removeItem: (key: string) => data.delete(key)
-  })
-  vi.stubGlobal('useB24', () => ({
-    getOrThrow: () => ({ auth: { getAuthData: () => ({ domain: 'https://demo.bitrix24.ru' }) } })
-  }))
-  const get = vi.fn()
-  vi.stubGlobal('useApi', () => ({ get }))
+afterEach(() => vi.useRealTimers())
+
+it('waits for a newer installation record', async () => {
   vi.useFakeTimers()
-  return { ...useInstallConfirmation(), get }
-}
-
-afterEach(() => {
-  vi.useRealTimers()
-  vi.unstubAllGlobals()
-})
-
-it('waits for a newer record after the installation page hands off to the app', async () => {
-  const install = setup()
-  install.get.mockResolvedValueOnce({ lastInstallAt: 1 })
-    .mockResolvedValueOnce({ lastInstallAt: 1 })
-    .mockResolvedValueOnce({ lastInstallAt: 2 })
-  await install.beforeFinish()
-  const verdict = useInstallConfirmation().check()
+  const read = vi.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(2)
+  const confirmation = observeInstallRecord(1, read)
   await vi.advanceTimersByTimeAsync(1000)
-  expect(await verdict).toBe('confirmed')
-  expect(install.get).toHaveBeenCalledTimes(3)
+  expect(await confirmation).toBe('confirmed')
+  expect(read).toHaveBeenCalledTimes(2)
 })
 
-it('accepts the first record if the server reported no prior installation', async () => {
-  const install = setup()
-  install.get.mockRejectedValueOnce(new ApiError(409, 'missing')).mockResolvedValueOnce({ lastInstallAt: 1 })
-  await install.beforeFinish()
-  expect(await install.check()).toBe('confirmed')
+it('confirms the first installation after an empty baseline', async () => {
+  expect(await observeInstallRecord(0, async () => 1)).toBe('confirmed')
 })
 
-it('reports an unchanged record as unconfirmed after the bounded wait', async () => {
-  const install = setup()
-  install.get.mockResolvedValue({ lastInstallAt: 1 })
-  await install.beforeFinish()
-  const verdict = install.check()
+it('leaves an unchanged record unconfirmed after the bounded wait', async () => {
+  vi.useFakeTimers()
+  const read = vi.fn().mockResolvedValue(1)
+  const confirmation = observeInstallRecord(1, read)
   await vi.advanceTimersByTimeAsync(16_000)
-  expect(await verdict).toBe('pending')
-  expect(install.get).toHaveBeenCalledTimes(7)
+  expect(await confirmation).toBe('pending')
+  expect(read).toHaveBeenCalledTimes(6)
 })
 
-it('does not treat an unreadable baseline as a new installation', async () => {
-  const install = setup()
-  install.get.mockRejectedValueOnce(new ApiError(502, 'unavailable'))
-  await install.beforeFinish()
-  expect(await install.check()).toBe('pending')
-  expect(install.get).toHaveBeenCalledTimes(1)
+it('never confirms installation if the prior record could not be checked', async () => {
+  const read = vi.fn()
+  expect(await observeInstallRecord(null, read)).toBe('pending')
+  expect(read).not.toHaveBeenCalled()
 })
 
-it('does not check the server after the installation attempt was cancelled', async () => {
-  const install = setup()
-  install.get.mockResolvedValue({ lastInstallAt: 1 })
-  await install.beforeFinish()
-  install.cancel()
-  expect(await install.check()).toBeUndefined()
-  expect(install.get).toHaveBeenCalledTimes(1)
+it('stops on an authorization failure', async () => {
+  const read = vi.fn().mockResolvedValue(null)
+  expect(await observeInstallRecord(1, read)).toBe('pending')
+  expect(read).toHaveBeenCalledTimes(1)
 })
