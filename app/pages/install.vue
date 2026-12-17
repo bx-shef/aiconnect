@@ -36,7 +36,7 @@ async function runInstall() {
   const frame = b24.getOrThrow()
   frame.parent.setTitle('Установка приложения')
   // Адрес приложения нужен абсолютный. В разработке берём текущий, в бою — из конфигурации.
-  const siteUrl = config.public.siteUrl || window.location.origin
+  const siteUrl = config.public.siteUrl || siteUrlFallback(window.location.origin, config.app.baseURL)
 
   mark('scope', 'run')
   const granted = await b24.call<string[]>('scope')
@@ -46,12 +46,17 @@ async function runInstall() {
   // Сначала — новое, потом снимаем старое: если регистрация упадёт, у приложения останется хотя
   // бы прежняя подписка на удаление.
   mark('events', 'run')
+  const unbindFailed: string[] = []
   const existing = await b24.call<unknown[]>('event.get')
   for (const ev of eventBindCalls(siteUrl, existing)) await b24.call(ev.method, ev.params)
   for (const stale of staleEventHandlers(siteUrl, existing)) {
-    await b24.call('event.unbind', stale).catch(() => undefined)
+    try {
+      await b24.call('event.unbind', stale)
+    } catch (e) {
+      unbindFailed.push(`${stale.event} → ${stale.handler}: ${e instanceof Error ? e.message : String(e)}`)
+    }
   }
-  mark('events', 'ok')
+  mark('events', unbindFailed.length ? 'warn' : 'ok', unbindFailed.length ? `Не удалось снять старые подписки (${unbindFailed.join('; ')}) — снимите их вручную или откройте установку ещё раз` : undefined)
 
   mark('finish', 'run')
   if (frame.isInstallMode) {

@@ -1,6 +1,6 @@
 # События портала
 
-> Last reviewed: 2026-11-01
+> Last reviewed: 2026-12-09
 
 Контракт входящих событий Битрикс24. Обработчик — `server/api/b24/events.post.ts` (тонкая
 обёртка), решение — `server/utils/b24EventsHandler.ts` (покрыт `tests/server/b24EventsHandler.test.ts`),
@@ -10,7 +10,7 @@
 ## Подписки
 
 Оформляет страница установки (`app/pages/install.vue`) методом `event.bind` **до**
-`installFinish` — иначе `ONAPPINSTALL` не придёт. Адрес — `<NUXT_PUBLIC_SITE_URL>/api/b24/events`.
+`installFinish` — иначе `ONAPPINSTALL` не придёт. Адрес — `<NUXT_PUBLIC_SITE_URL>/api/b24/events`; подпуть из `NUXT_PUBLIC_SITE_URL` (стенд: `https://<DIRECT_HOST>/aiconnect-ai`) сохраняется.
 
 | Событие | Что делаем |
 |---|---|

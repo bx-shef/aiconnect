@@ -9,6 +9,24 @@ describe('адреса обработчиков', () => {
     expect(absoluteHandler('http://aiconnect.example.com', '/api/b24/events')).toBeNull()
     expect(absoluteHandler('', '/api/b24/events')).toBeNull()
   })
+
+  it('подпуть приложения сохраняется (bx-shef/aiconnect#34)', () => {
+    expect(absoluteHandler('https://stand.example.com/aiconnect-ai', '/api/b24/events')).toBe('https://stand.example.com/aiconnect-ai/api/b24/events')
+    expect(absoluteHandler('https://stand.example.com/aiconnect-ai/', '/api/b24/events')).toBe('https://stand.example.com/aiconnect-ai/api/b24/events')
+  })
+})
+
+describe('подписки на события под подпутём', () => {
+  const SUB = 'https://stand.example.com/aiconnect-ai'
+  it('обработчик с подпутём; уже подписанный не дублируется', () => {
+    const handler = `${SUB}/api/b24/events`
+    expect(eventBindCalls(SUB, []).map(c => c.params.handler)).toEqual([handler, handler])
+    expect(eventBindCalls(SUB, [{ event: 'ONAPPINSTALL', handler }, { event: 'ONAPPUNINSTALL', handler }])).toEqual([])
+  })
+  it('подписка без подпути (старая) считается устаревшей', () => {
+    const old = 'https://stand.example.com/api/b24/events'
+    expect(staleEventHandlers(SUB, [{ event: 'ONAPPINSTALL', handler: old }])).toEqual([{ event: 'ONAPPINSTALL', handler: old }])
+  })
 })
 
 describe('подписки на события', () => {

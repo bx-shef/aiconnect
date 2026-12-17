@@ -15,6 +15,10 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
 COPY --from=build /app/.output ./.output
+COPY scripts/engine-url.mjs ./scripts/
+COPY server/engine/address.ts ./server/engine/
+COPY server/utils/secretCrypto.ts ./server/utils/
+COPY shared/utils/siteUrl.ts ./shared/utils/
 # Токены установки порталов (fs-хранилище Nitro, `nitro.storage.portals`) — сюда монтируется том.
 RUN mkdir -p /app/.data && chown node:node /app/.data
 USER node
