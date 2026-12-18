@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { serverProblems } from '~/utils/serverHealth'
+import { serverCheckFailure, serverProblems } from '~/utils/serverHealth'
 
 describe('serverProblems', () => {
   const all = { appCode: true, oauth: true, tokenKey: true }
@@ -22,5 +22,17 @@ describe('serverProblems', () => {
     expect(serverProblems(null)).toEqual([])
     expect(serverProblems({ config: 'x' })).toEqual([])
     expect(serverProblems({ config: { appCode: 'yes' } })).toEqual([])
+  })
+})
+
+describe('serverCheckFailure', () => {
+  it('reports missing portal code only when the server explicitly identifies it', () => {
+    expect(serverCheckFailure(503, 'server not configured: B24_APP_CODE').problems).toHaveLength(1)
+    expect(serverCheckFailure(503, 'Service Unavailable')).toMatchObject({ problems: [], notice: expect.stringContaining('Не удалось') })
+  })
+
+  it('distinguishes missing installation from an unavailable check', () => {
+    expect(serverCheckFailure(409, 'portal not installed')).toMatchObject({ problems: [], notice: expect.stringContaining('не найдена') })
+    expect(serverCheckFailure(401, 'frame token rejected')).toMatchObject({ problems: [], notice: expect.stringContaining('Не удалось') })
   })
 })

@@ -27,3 +27,23 @@ export function serverProblems(health: unknown): ServerProblem[] {
   if (config.tokenKey === false) out.push({ variable: 'B24_TOKEN_ENC_KEY', effect: 'установка не сохраняется на сервере', blocking: true })
   return out
 }
+
+/** A transport error does not establish that application credentials are missing. */
+export function serverCheckFailure(status: number, message: string): { problems: ServerProblem[], notice: string } {
+  if (status === 503 && message === 'server not configured: B24_APP_CODE') {
+    return {
+      problems: [{
+        variable: 'B24_APP_CODE / B24_SPY_APPS / B24_SPY_BOX_APP',
+        effect: 'не настроен код приложения текущего портала',
+        blocking: true
+      }],
+      notice: ''
+    }
+  }
+  return {
+    problems: [],
+    notice: status === 409
+      ? 'Серверная запись установки текущего портала не найдена. Проверьте завершение установки.'
+      : 'Не удалось проверить настройки текущего портала. Попробуйте обновить страницу.'
+  }
+}

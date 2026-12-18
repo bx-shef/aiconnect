@@ -2,7 +2,7 @@
 // Главная страница приложения в портале (пункт «Приложения» → aiconnect): что это и в каком
 // состоянии. Администратору — настройки именно текущего портала из проверенной серверной записи.
 import { isPortalAdmin } from '~/utils/profile'
-import { serverProblems, type ServerProblem } from '~/utils/serverHealth'
+import { serverCheckFailure, serverProblems, type ServerProblem } from '~/utils/serverHealth'
 import { ApiError } from '~/composables/useApi'
 
 const b24 = useB24()
@@ -20,17 +20,9 @@ async function checkServer(): Promise<void> {
   try {
     serverIssues.value = serverProblems(await api.get('/api/b24/install-status', 5000))
   } catch (error) {
-    if (error instanceof ApiError && error.status === 503) {
-      serverIssues.value = [{
-        variable: 'B24_APP_CODE / B24_SPY_APPS / B24_SPY_BOX_APP',
-        effect: 'не настроен код приложения текущего портала',
-        blocking: true
-      }]
-    } else {
-      serverCheckMessage.value = error instanceof ApiError && error.status === 409
-        ? 'Серверная запись установки текущего портала не найдена. Проверьте завершение установки.'
-        : 'Не удалось проверить настройки текущего портала. Попробуйте обновить страницу.'
-    }
+    const result = serverCheckFailure(error instanceof ApiError ? error.status : 0, error instanceof ApiError ? error.message : '')
+    serverIssues.value = result.problems
+    serverCheckMessage.value = result.notice
   }
   if (serverIssues.value.some(p => p.variable.includes('B24_APP_CODE'))) {
     const info = await b24.call<{ CODE?: unknown }>('app.info').catch(() => null)
