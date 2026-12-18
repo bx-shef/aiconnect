@@ -1,24 +1,30 @@
 <script setup lang="ts">
 // Главная страница приложения в портале (пункт «Приложения» → aiconnect): что это и в каком
-// состоянии. Администратору — ещё и что не настроено на сервере приложения (GET /api/health,
-// app/utils/serverHealth.ts) и код приложения для B24_APP_CODE: изнутри портала его видно через
-// `app.info`, а без него сервер отклоняет запросы из портала.
+// состоянии. Администратору — настройки именно текущего портала из проверенной серверной записи.
 import { isPortalAdmin } from '~/utils/profile'
-import { serverProblems, type ServerProblem } from '~/utils/serverHealth'
+import { serverCheckFailure, serverProblems, type ServerProblem } from '~/utils/serverHealth'
+import { ApiError } from '~/composables/useApi'
 
 const b24 = useB24()
 const confirmation = useInstallConfirmation()
+const api = useApi()
 const installStatus = ref<'confirmed' | 'pending'>()
 const isAdmin = ref(false)
 const loadError = ref('')
 const serverIssues = ref<ServerProblem[]>([])
 const appCode = ref('')
+const serverCheckMessage = ref('')
 
 /** Проверка сервера — только для администратора: сотруднику чинить это нечем. */
 async function checkServer(): Promise<void> {
-  const health = await $fetch('/api/health').catch(() => null)
-  serverIssues.value = serverProblems(health)
-  if (serverIssues.value.some(p => p.variable === 'B24_APP_CODE')) {
+  try {
+    serverIssues.value = serverProblems(await api.get('/api/b24/install-status', 5000))
+  } catch (error) {
+    const result = serverCheckFailure(error instanceof ApiError ? error.status : 0, error instanceof ApiError ? error.message : '')
+    serverIssues.value = result.problems
+    serverCheckMessage.value = result.notice
+  }
+  if (serverIssues.value.some(p => p.variable.includes('B24_APP_CODE'))) {
     const info = await b24.call<{ CODE?: unknown }>('app.info').catch(() => null)
     appCode.value = typeof info?.CODE === 'string' ? info.CODE : ''
   }
@@ -33,10 +39,9 @@ onMounted(async () => {
     loadError.value = e instanceof Error ? e.message : String(e)
   }
   if (isAdmin.value) {
-    await Promise.all([
-      checkServer(),
-      confirmation.check().then((status) => { installStatus.value = status })
-    ])
+    // Wait for a pending installation before diagnosing its configuration.
+    installStatus.value = await confirmation.check()
+    await checkServer()
   }
 })
 </script>
@@ -79,7 +84,7 @@ onMounted(async () => {
             v-if="appCode"
             class="mt-2"
           >
-            Код приложения для <code class="font-mono">B24_APP_CODE</code>:
+            Код приложения текущего портала:
             <code
               class="font-mono"
               data-testid="app-code"
@@ -90,6 +95,12 @@ onMounted(async () => {
           </p>
         </template>
       </B24Alert>
+      <B24Alert
+        v-if="serverCheckMessage"
+        color="air-primary-warning"
+        :title="serverCheckMessage"
+        data-testid="app-server-check-message"
+      />
       <B24Button
         v-if="isAdmin"
         color="air-primary"

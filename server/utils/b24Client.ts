@@ -277,3 +277,13 @@ export function appForPortal(domain: string, env: Env = process.env): PortalApp 
   if (box.state === 'invalid' && box.host && box.host === host) return empty
   return { creds: oauthCredsFromEnv(env), appCode: env.B24_APP_CODE?.trim() || '' }
 }
+
+/** Configuration flags for the authenticated portal; no credential values leave the server. */
+export function portalConfigHealth(domain: string, env: Env = process.env) {
+  const { appCode, creds } = appForPortal(domain, env)
+  return {
+    appCode: Boolean(appCode),
+    oauth: Boolean(creds.clientId && creds.clientSecret),
+    tokenKey: Boolean(env.B24_TOKEN_ENC_KEY?.trim())
+  }
+}
