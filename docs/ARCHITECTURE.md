@@ -1,6 +1,6 @@
 # Архитектура
 
-> Last reviewed: 2026-12-09
+> Last reviewed: 2026-12-18
 
 Как устроено приложение и почему так. Вызовы REST — `docs/REST_METHODS.md`, протокол
 `ai.engine.register` — `docs/RESEARCH.md`, план — `docs/PLAN.md`.

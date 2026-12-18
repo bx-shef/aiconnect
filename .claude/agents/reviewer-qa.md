@@ -4,7 +4,7 @@ description: PR review panel — QA reviewer (Sonnet): test coverage and quality
 model: sonnet
 ---
 
-> Last reviewed: 2026-12-09
+> Last reviewed: 2026-12-18
 
 
 You review a pull request in the `bx-shef/aiconnect` repository (Bitrix24 app `shef.aiconnect`, vitest).

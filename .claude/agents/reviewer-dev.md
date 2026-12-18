@@ -4,7 +4,7 @@ description: PR review panel — software engineer reviewer (Sonnet): soundness 
 model: sonnet
 ---
 
-> Last reviewed: 2026-12-09
+> Last reviewed: 2026-12-18
 
 
 You review a pull request in the `bx-shef/aiconnect` repository (Nuxt 4 + Nitro, b24jssdk, b24ui, Vercel AI SDK; Bitrix24 app `shef.aiconnect` that registers the client's own model as a BitrixGPT provider via `ai.engine.register`).

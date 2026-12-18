@@ -4,7 +4,7 @@ description: PR review panel — documentation and Skill files reviewer (Sonnet)
 model: sonnet
 ---
 
-> Last reviewed: 2026-12-09
+> Last reviewed: 2026-12-18
 
 
 You review a pull request in the `bx-shef/aiconnect` repository (Bitrix24 app `shef.aiconnect`: the client's own AI model registered as a BitrixGPT provider via `ai.engine.register`).

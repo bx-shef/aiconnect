@@ -4,7 +4,7 @@ description: PR review panel — security reviewer (Sonnet). Use as part of the 
 model: sonnet
 ---
 
-> Last reviewed: 2026-12-09
+> Last reviewed: 2026-12-18
 
 
 You review a pull request in the `bx-shef/aiconnect` repository. The app receives BitrixGPT requests from Bitrix24 portals on a **public** `completions_url`, calls the client's AI provider with the **client's API key**, and POSTs the result to `callbackUrl` taken from the request.

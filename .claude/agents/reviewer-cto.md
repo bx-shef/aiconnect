@@ -4,7 +4,7 @@ description: PR review panel — CTO reviewer (Sonnet): the change as a whole �
 model: sonnet
 ---
 
-> Last reviewed: 2026-12-09
+> Last reviewed: 2026-12-18
 
 
 You review a pull request in the `bx-shef/aiconnect` repository. Product: `shef.aiconnect`, a Bitrix24 Market app that sells the connection — "plug your own model into BitrixGPT" (bring your own key; DeepSeek first). Plan: `docs/PLAN.md`.

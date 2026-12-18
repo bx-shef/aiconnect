@@ -7,6 +7,8 @@ import { isPortalAdmin } from '~/utils/profile'
 import { serverProblems, type ServerProblem } from '~/utils/serverHealth'
 
 const b24 = useB24()
+const confirmation = useInstallConfirmation()
+const installStatus = ref<'confirmed' | 'pending'>()
 const isAdmin = ref(false)
 const loadError = ref('')
 const serverIssues = ref<ServerProblem[]>([])
@@ -30,7 +32,12 @@ onMounted(async () => {
   } catch (e) {
     loadError.value = e instanceof Error ? e.message : String(e)
   }
-  if (isAdmin.value) await checkServer()
+  if (isAdmin.value) {
+    await Promise.all([
+      checkServer(),
+      confirmation.check().then((status) => { installStatus.value = status })
+    ])
+  }
 })
 </script>
 
@@ -45,6 +52,13 @@ onMounted(async () => {
         в списках выбора модели в настройках BitrixGPT. Подключение провайдеров — в следующих версиях;
         пока администратору доступен шпион протокола — он показывает, что присылает BitrixGPT.
       </p>
+
+      <B24Alert
+        v-if="installStatus"
+        :color="installStatus === 'confirmed' ? 'air-primary-success' : 'air-primary-warning'"
+        :title="installStatus === 'confirmed' ? 'Сервер сохранил свежую запись установки портала' : 'Серверная запись установки пока не подтверждена'"
+        data-testid="app-install-confirmation"
+      />
 
       <B24Alert
         v-if="serverIssues.length"
