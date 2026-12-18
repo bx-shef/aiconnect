@@ -1,7 +1,7 @@
 // REST тестового портала через вебхук — тем же b24jssdk, что и приложение (`B24Hook` вместо
 // `B24Frame`). Ошибки — только метод и текст портала: адрес вебхука (секрет) в вывод не попадает.
 
-import { B24Hook } from '@bitrix24/b24jssdk'
+import { B24Hook } from '@bxshefby/b24jssdk'
 
 export interface Portal {
   /** REST v2: `result` ответа или ошибка «метод: текст портала». */

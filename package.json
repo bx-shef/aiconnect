@@ -26,8 +26,8 @@
   },
   "dependencies": {
     "@bitrix24/b24icons-vue": "^2.0.8",
-    "@bitrix24/b24jssdk": "^2.2.0",
-    "@bitrix24/b24ui-nuxt": "^2.13.0",
+    "@bxshefby/b24jssdk": "^3.4.1",
+    "@bxshefby/b24ui-nuxt": "^2.21.1",
     "@vueuse/core": "^15.1.0",
     "@vueuse/nuxt": "^15.1.0",
     "nuxt": "^4.7.1",
@@ -46,6 +46,6 @@
   },
   "packageManager": "pnpm@10.33.0",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12"
   }
 }

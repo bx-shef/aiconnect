@@ -1,7 +1,7 @@
 // Запросы к НАШЕМУ серверу (/api) с фрейм-токеном в заголовках. Сервер проверяет токен
 // сам (server/utils/frameAuth.ts) — заголовки здесь лишь сообщают, кто пришёл.
 
-import { tokenNeedsRefresh } from '~/utils/frameToken'
+import { freshFrameAuth } from '~/utils/frameToken'
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly data?: unknown) {
@@ -14,9 +14,7 @@ export function useApi() {
   const { getOrThrow } = useB24()
 
   async function authHeaders(): Promise<Record<string, string>> {
-    const frame = getOrThrow()
-    const current = frame.auth.getAuthData()
-    const auth = tokenNeedsRefresh(current) ? await frame.auth.refreshAuth() : current as Exclude<typeof current, false>
+    const auth = await freshFrameAuth(getOrThrow().auth)
     // `domain` у SDK — с протоколом (getTargetOrigin); сервер вынимает из него хост сам.
     return { 'Authorization': `Bearer ${auth.access_token}`, 'X-B24-Domain': auth.domain }
   }

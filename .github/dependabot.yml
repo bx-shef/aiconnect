@@ -18,6 +18,7 @@ updates:
       b24:
         patterns:
           - "@bitrix24/*"
+          - "@bxshefby/*"
       dev-deps:
         dependency-type: development
 
