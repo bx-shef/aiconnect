@@ -1,5 +1,40 @@
 import { describe, expect, it } from 'vitest'
-import { appForPortal, oauthCredsFromEnv, envTokenFor, ownSpyApp, spyAppsHealth, spyAppsState, spyBoxApp, spyBoxState, oauthParams, restCallFrom, type SdkCallClient } from '../../server/utils/b24Client'
+import { appForPortal, oauthCredsFromEnv, envTokenFor, ownSpyApp, spyAppsHealth, spyAppsState, spyBoxApp, spyBoxState, oauthParams, portalConfigHealth, restCallFrom, type SdkCallClient } from '../../server/utils/b24Client'
+import { serverProblems } from '../../app/utils/serverHealth'
+
+describe('portalConfigHealth', () => {
+  const ru = 'qa.bitrix24.ru'
+  const box = 'stand.example.by'
+  const env = {
+    B24_SPY_PORTALS: `${ru},${box}`,
+    B24_SELFHOSTED_HOSTS: box,
+    B24_SPY_APPS: `${ru} ru-id ru-secret local.ru`,
+    B24_SPY_BOX_APP: `${box} box-id box-secret local.box`,
+    B24_TOKEN_ENC_KEY: 'test-key'
+  }
+
+  it('does not warn about missing global credentials for configured local applications', () => {
+    for (const domain of [ru, box]) {
+      const config = portalConfigHealth(domain, env)
+      expect(config).toEqual({ appCode: true, oauth: true, tokenKey: true })
+      expect(serverProblems({ config })).toEqual([])
+    }
+  })
+
+  it('keeps warnings for missing or invalid effective credentials', () => {
+    const missing = { appCode: false, oauth: false, tokenKey: true }
+    expect(portalConfigHealth('other.bitrix24.ru', env)).toEqual(missing)
+    expect(portalConfigHealth(ru, { ...env, B24_SPY_APPS: `${ru} broken` })).toEqual(missing)
+    expect(serverProblems({ config: missing })).toHaveLength(2)
+    expect(portalConfigHealth(ru, { ...env, B24_TOKEN_ENC_KEY: '' }).tokenKey).toBe(false)
+  })
+
+  it('uses global credentials for ordinary portals', () => {
+    expect(portalConfigHealth('other.bitrix24.ru', {
+      ...env, B24_APP_CODE: 'local.global', B24_CLIENT_ID: 'id', B24_CLIENT_SECRET: 'secret'
+    })).toEqual({ appCode: true, oauth: true, tokenKey: true })
+  })
+})
 
 const token = { domain: 'https://Demo.bitrix24.ru/', memberId: 'm1', accessToken: 'a', refreshToken: 'r', expiresAt: 10_000_000, applicationToken: 't' }
 

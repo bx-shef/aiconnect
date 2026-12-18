@@ -1,5 +1,6 @@
 import { portalStore, requireFrameUser } from '../../utils/requestContext'
 import { getPortalByDomain } from '../../utils/tokenStore'
+import { portalConfigHealth } from '../../utils/b24Client'
 
 export default defineEventHandler(async (event) => {
   setResponseHeader(event, 'Cache-Control', 'no-store')
@@ -10,5 +11,8 @@ export default defineEventHandler(async (event) => {
   if (!record || record.memberId !== user.portal.memberId) {
     throw createError({ statusCode: 409, statusMessage: 'portal not installed' })
   }
-  return { lastInstallAt: record.lastInstallAt ?? record.installedAt }
+  return {
+    lastInstallAt: record.lastInstallAt ?? record.installedAt,
+    config: portalConfigHealth(record.domain)
+  }
 })
