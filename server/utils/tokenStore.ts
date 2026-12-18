@@ -24,6 +24,8 @@ export interface PortalRecord {
   /** Секрет подписи событий портала; пишется один раз — при первой установке. */
   applicationToken: string
   installedAt: number
+  /** Время последней подтверждённой установки, включая переустановку. */
+  lastInstallAt?: number
   /** Сервер авторизации портала (из `auth[server_endpoint]` установки); у старых записей нет. */
   oauthHost?: string
 }
@@ -85,6 +87,7 @@ export async function saveInstall(kv: KeyValue, input: SaveInstallInput, now = D
     expiresAt: now + input.expiresIn * 1000,
     applicationToken: prev?.applicationToken || input.applicationToken,
     installedAt: prev?.installedAt ?? now,
+    lastInstallAt: Math.max(now, (prev?.lastInstallAt ?? prev?.installedAt ?? 0) + 1),
     oauthHost: input.oauthHost || DEFAULT_OAUTH_HOST
   }
   if (prev && prev.domain !== record.domain) await removeDomainIfOwned(kv, prev.domain, record.memberId)
