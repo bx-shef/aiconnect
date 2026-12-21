@@ -218,4 +218,28 @@ describe('durable product queue', () => {
     const job = (data.get(productJobsKey('one')) as { expiresAt: number }[])[0]!
     expect(job.expiresAt - at).toBe(300_000)
   })
+
+  it('returns the call transcription structure, including timestamps, via the product callback', async () => {
+    vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://asr.example.test/private/v1')
+    const added = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', key: 'asr-key' })
+    await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'ASR', model: 'large-v3-turbo', connectionId: added.connections[1]!.id })
+    const media = 'https://cdn-ru.bitrix24.ru/private/call.mp4'
+    const send = (async (url: string, init: RequestInit) => {
+      if (url === media) return new Response(Uint8Array.from(Buffer.from('00000018667479706d703432', 'hex')), { headers: { 'Content-Type': 'video/mp4' } })
+      if (url.includes('asr.example.test')) {
+        return Response.json({ text: 'Test', language: 'english', segments: [{ text: 'Test', start: 2, end: 4 }] })
+      }
+      expect(url).toBe(callback)
+      const result = JSON.parse(JSON.parse(String(init.body)).result)
+      expect(result).toEqual({ transcriptions: [{ user_id: 0, start_time_formatted: '00:02', end_time_formatted: '00:04', text: 'Test' }], language: 'en' })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueProductRequest(kv, 'one', JSON.stringify({
+      payload_provider: 'audio', prompt: { file: media, fields: { type: 'audio/mp4' } },
+      callbackUrl: callback, errorCallbackUrl: errorCallback
+    }), 'call')
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ category: 'call', trackCount: 1, state: 'delivered' })
+  })
 })

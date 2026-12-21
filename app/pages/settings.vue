@@ -13,7 +13,9 @@ interface ProductJobSummary {
   status?: number
   outcome?: 'success' | 'error'
   scenario?: TextScenario
-  category?: 'text' | 'audio'
+  category?: 'text' | 'audio' | 'call'
+  trackCount?: number
+  trackFallback?: boolean
 }
 
 const sections = [
@@ -46,6 +48,7 @@ const lastTest = ref<ModelTest>()
 const testingId = ref('')
 const engine = ref<SpyEngine>()
 const audioEngine = ref<SpyEngine>()
+const callEngine = ref<SpyEngine>()
 const audioAvailable = ref(false)
 const registered = ref<EngineRecord[]>([])
 const jobs = ref<ProductJobSummary[]>([])
@@ -53,6 +56,7 @@ const registrationError = ref('')
 const registrationKnown = ref(false)
 const registrationState = computed(() => engine.value && registrationKnown.value ? engineState(engine.value, registered.value) : 'unknown')
 const audioRegistrationState = computed(() => audioEngine.value && registrationKnown.value ? engineState(audioEngine.value, registered.value) : 'unknown')
+const callRegistrationState = computed(() => callEngine.value && registrationKnown.value ? engineState(callEngine.value, registered.value) : 'unknown')
 const textModels = computed(() => state.value?.models.filter(item => item.category !== 'audio') ?? [])
 const audioModels = computed(() => state.value?.models.filter(item => item.category === 'audio') ?? [])
 const registrationLabels = { absent: 'Не зарегистрирован', ok: 'Зарегистрирован', stale: 'Требуется обновить адрес', unknown: 'Не удалось проверить регистрацию' }
@@ -104,9 +108,10 @@ async function loadEngine() {
   registrationError.value = ''
   registrationKnown.value = false
   try {
-    const result = await api.get<{ engine: SpyEngine, audioEngine: SpyEngine, audioAvailable: boolean, jobs: ProductJobSummary[] }>('/api/settings/engine', 5000)
+    const result = await api.get<{ engine: SpyEngine, audioEngine: SpyEngine, callEngine: SpyEngine, audioAvailable: boolean, jobs: ProductJobSummary[] }>('/api/settings/engine', 5000)
     engine.value = result.engine
     audioEngine.value = result.audioEngine
+    callEngine.value = result.callEngine
     audioAvailable.value = result.audioAvailable
     jobs.value = result.jobs
     registered.value = parseEngineList(await b24.call('ai.engine.list'))
@@ -116,8 +121,9 @@ async function loadEngine() {
   }
 }
 
-async function changeRegistration(register: boolean, category: 'text' | 'audio' = 'text') {
-  const selected = category === 'audio' ? audioEngine.value : engine.value
+async function changeRegistration(register: boolean, category: 'text' | 'audio' | 'call' = 'text') {
+  const engines = { text: engine.value, audio: audioEngine.value, call: callEngine.value }
+  const selected = engines[category]
   if (busy.value || !selected || !registrationKnown.value) return
   busy.value = true
   registrationError.value = ''
@@ -627,7 +633,7 @@ onMounted(load)
                     {{ audioAvailable ? registrationLabels[audioRegistrationState] : 'Сервер распознавания не настроен.' }}
                   </p>
                   <p class="text-sm text-(--ui-color-base-2)">
-                    Распознавание отправляет аудиофайл на настроенный сервер. Эмоции и пакеты дорожек видеозвонка требуют отдельного адаптера.
+                    Распознавание отправляет аудиофайл на настроенный сервер. Классификация эмоций пока недоступна.
                   </p>
                   <div class="mt-3 flex flex-wrap gap-2">
                     <B24Button
@@ -648,6 +654,31 @@ onMounted(load)
                       :disabled="busy"
                       @click="loadEngine"
                     />
+                  </div>
+                  <div class="mt-5 space-y-2">
+                    <h3 class="font-semibold">
+                      Видеозвонки
+                    </h3>
+                    <p class="text-sm">
+                      {{ audioAvailable ? registrationLabels[callRegistrationState] : 'Сервер распознавания не настроен.' }}
+                    </p>
+                    <p class="text-sm text-(--ui-color-base-2)">
+                      Архив дорожек расшифровывается выбранной моделью ASR. Резюме встречи обрабатывает текстовая модель сценария «Видеовстречи».
+                    </p>
+                    <div class="flex flex-wrap gap-2">
+                      <B24Button
+                        label="Зарегистрировать видеозвонки"
+                        color="air-primary"
+                        :disabled="busy || !audioAvailable || !registrationKnown || !state.defaultAudioModelId || callRegistrationState === 'ok'"
+                        @click="changeRegistration(true, 'call')"
+                      />
+                      <B24Button
+                        label="Отключить видеозвонки"
+                        color="air-secondary"
+                        :disabled="busy || !registrationKnown || callRegistrationState === 'absent'"
+                        @click="changeRegistration(false, 'call')"
+                      />
+                    </div>
                   </div>
                 </B24Card>
               </template>
@@ -677,7 +708,10 @@ onMounted(load)
                     class="mt-3 border-b border-(--ui-color-base-5) pb-2 text-sm"
                   >
                     <p>{{ new Date(job.createdAt).toLocaleString() }} · {{ jobLabels[job.state] }}{{ job.outcome === 'error' ? ' (ошибка модели)' : '' }}</p>
-                    <p>{{ job.scenario ? TEXT_SCENARIOS[job.scenario] : 'Текст' }} · {{ job.model ?? 'Модель ещё не выбрана' }} · model: {{ job.modelAttempts }} · callback: {{ job.callbackAttempts }} · HTTP {{ job.status || '—' }}</p>
+                    <p>{{ job.category === 'call' ? 'Видеозвонок' : job.category === 'audio' ? 'Распознавание речи' : job.scenario ? TEXT_SCENARIOS[job.scenario] : 'Текст' }} · {{ job.model ?? 'Модель ещё не выбрана' }} · model: {{ job.modelAttempts }} · callback: {{ job.callbackAttempts }} · HTTP {{ job.status || '—' }}</p>
+                    <p v-if="job.trackCount">
+                      Дорожек распознавания: {{ job.trackCount }}{{ job.trackFallback ? ' (участник не определён, одна дорожка)' : '' }}
+                    </p>
                   </div>
                 </B24Card>
                 <B24Card>

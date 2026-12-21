@@ -1,6 +1,6 @@
 import { SettingsError, readSmallJson } from './productProvider'
 
-const MAX_AUDIO_BYTES = 25 * 1024 * 1024
+export const MAX_AUDIO_BYTES = 25 * 1024 * 1024
 export const MODEL_TEST_AUDIO_BYTES = 320 * 1024
 const FORMATS: Record<string, string> = {
   mp3: 'audio/mpeg', mp4: 'audio/mp4', m4a: 'audio/mp4', wav: 'audio/wav',
@@ -49,6 +49,14 @@ function audioFormat(extension: string, mime: string): { extension: string, mime
   return { extension: entry[0], mime: entry[1] }
 }
 
+export function checkedAudioFile(bytes: Uint8Array<ArrayBuffer>, extension: string, mime: string): AudioFile {
+  const format = audioFormat(extension, mime)
+  if (!bytes.length || bytes.byteLength > MAX_AUDIO_BYTES || !validAudioContainer(bytes, format.extension)) {
+    throw new SettingsError(400, 'Unsupported audio container or size')
+  }
+  return { bytes, ...format }
+}
+
 function validAudioContainer(bytes: Uint8Array, extension: string): boolean {
   const starts = (text: string, offset = 0) => bytes.length >= offset + text.length
     && [...text].every((char, index) => bytes[offset + index] === char.charCodeAt(0))
@@ -76,7 +84,7 @@ function mediaSignal(maxMs: number, deadline?: number): AbortSignal {
 }
 
 /** Download only a measured CDN or the verified portal; every redirect is checked separately. */
-export async function downloadAudio(url: string, portalDomain: string, extension: string, mime: string, send = fetch, deadline?: number): Promise<AudioFile> {
+export async function downloadRecording(url: string, portalDomain: string, allowArchive: boolean, send = fetch, deadline?: number): Promise<{ bytes: Uint8Array<ArrayBuffer>, mime: string }> {
   let target = validateMediaUrl(url, portalDomain)
   const signal = mediaSignal(120_000, deadline)
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -94,16 +102,11 @@ export async function downloadAudio(url: string, portalDomain: string, extension
     }
     const type = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ?? ''
     const length = Number(response.headers.get('content-length'))
-    if (length > MAX_AUDIO_BYTES || (type && !type.startsWith('audio/') && !['application/octet-stream', 'video/mp4', 'video/webm'].includes(type))) {
+    const accepted = type.startsWith('audio/') || ['application/octet-stream', 'video/mp4', 'video/webm', 'video/x-matroska'].includes(type)
+      || (allowArchive && ['application/zip', 'application/x-zip-compressed'].includes(type))
+    if (length > MAX_AUDIO_BYTES || (type && !accepted)) {
       await response.body.cancel().catch(() => {})
       throw new SettingsError(413, 'Audio format or size rejected')
-    }
-    let format: { extension: string, mime: string }
-    try {
-      format = audioFormat(extension, mime || type)
-    } catch (error) {
-      await response.body.cancel().catch(() => {})
-      throw error
     }
     const reader = response.body.getReader()
     const chunks: Uint8Array[] = []
@@ -126,10 +129,14 @@ export async function downloadAudio(url: string, portalDomain: string, extension
       bytes.set(chunk, offset)
       offset += chunk.byteLength
     }
-    if (!validAudioContainer(bytes, format.extension)) throw new SettingsError(400, 'Unsupported audio container')
-    return { bytes, ...format }
+    return { bytes, mime: type }
   }
   throw new SettingsError(502, 'Audio redirect limit')
+}
+
+export async function downloadAudio(url: string, portalDomain: string, extension: string, mime: string, send = fetch, deadline?: number): Promise<AudioFile> {
+  const recording = await downloadRecording(url, portalDomain, false, send, deadline)
+  return checkedAudioFile(recording.bytes, extension, mime || recording.mime)
 }
 
 export function testAudioFile(raw: unknown, extension: unknown): AudioFile {
@@ -137,13 +144,18 @@ export function testAudioFile(raw: unknown, extension: unknown): AudioFile {
     || !/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) throw new SettingsError(400, 'Выберите короткий аудиофайл до 320 КБ.')
   const data = Buffer.from(raw, 'base64')
   if (!data.length || data.length > MODEL_TEST_AUDIO_BYTES) throw new SettingsError(400, 'Выберите короткий аудиофайл до 320 КБ.')
-  const format = audioFormat(extension, '')
-  if (!validAudioContainer(data, format.extension)) throw new SettingsError(400, 'Неподдерживаемый формат аудиозаписи.')
-  return { bytes: Uint8Array.from(data), ...format }
+  return checkedAudioFile(Uint8Array.from(data), extension, '')
 }
 
-/** Stand-compatible transcription endpoint; the real audio is sent only to the approved operator endpoint. */
-export async function transcribeAudio(baseUrl: string, key: string, model: string, file: AudioFile, language: string, send = fetch, deadline = Date.now() + 65_000): Promise<string> {
+export interface RecognitionResult {
+  text: string
+  duration?: number
+  language?: string
+  segments: { text: string, start: number, end: number }[]
+}
+
+/** Stand-compatible transcription endpoint, preserving the timestamps needed by call tracks. */
+export async function recognizeAudio(baseUrl: string, key: string, model: string, file: AudioFile, language: string, send = fetch, deadline = Date.now() + 65_000): Promise<RecognitionResult | null> {
   const form = new FormData()
   form.set('file', new Blob([file.bytes], { type: file.mime }), `recording.${file.extension}`)
   form.set('model', model)
@@ -156,10 +168,34 @@ export async function transcribeAudio(baseUrl: string, key: string, model: strin
     headers: { Authorization: `Bearer ${key}` }, body: form
   })
   if (!response.ok) {
+    if (response.status === 422) {
+      const error = await readSmallJson(response) as { error?: { code?: unknown } } | null
+      if (error?.error?.code === 'no_speech') return null
+    }
     await response.body?.cancel().catch(() => {})
     throw new SettingsError(response.status, `ASR HTTP ${response.status}`)
   }
-  const body = await readSmallJson(response, 4 * 1024 * 1024) as { text?: unknown } | null
-  if (typeof body?.text !== 'string' || !body.text.trim()) throw new SettingsError(502, 'ASR returned no text')
-  return body.text.trim().split(key).join('[скрыто]')
+  const body = await readSmallJson(response, 4 * 1024 * 1024) as { text?: unknown, language?: unknown, duration?: unknown, segments?: unknown } | null
+  const clean = (value: string) => value.trim().split(key).join('[скрыто]')
+  const segments: RecognitionResult['segments'] = Array.isArray(body?.segments)
+    ? body.segments.flatMap((item) => {
+        if (!item || typeof item.text !== 'string' || !item.text.trim() || !Number.isFinite(item.start) || !Number.isFinite(item.end)
+          || item.start < 0 || item.end < item.start) return []
+        return [{ text: clean(item.text), start: item.start as number, end: item.end as number }]
+      })
+    : []
+  const text = typeof body?.text === 'string' ? clean(body.text) : ''
+  if (!text && !segments.length) throw new SettingsError(502, 'ASR returned no text')
+  return {
+    text,
+    segments,
+    duration: typeof body?.duration === 'number' && Number.isFinite(body.duration) && body.duration >= 0 ? body.duration : undefined,
+    language: typeof body?.language === 'string' && /^[a-zA-Z]{2,30}$/.test(body.language) ? body.language.toLowerCase() : undefined
+  }
+}
+
+export async function transcribeAudio(baseUrl: string, key: string, model: string, file: AudioFile, language: string, send = fetch, deadline?: number): Promise<string> {
+  const result = await recognizeAudio(baseUrl, key, model, file, language, send, deadline)
+  if (!result) throw new SettingsError(502, 'No speech in audio')
+  return result.text || result.segments.map(segment => segment.text).join('\n')
 }

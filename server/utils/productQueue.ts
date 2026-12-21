@@ -8,7 +8,8 @@ import { resolveAudioModel, resolveTextModel } from './productSettings'
 import { Shield } from './privacy/shield'
 import { SCENARIO_PROMPTS, scenarioPrompt, type ScenarioPrompt, type TextScenario } from '#shared/productScenarios'
 import { scenarioConstraints, validateScenarioResult } from './productScenarioResult'
-import { downloadAudio, transcribeAudio, validateMediaUrl } from './productMedia'
+import { downloadAudio, downloadRecording, recognizeAudio, transcribeAudio, validateMediaUrl } from './productMedia'
+import { prepareCallPack, callTrackFile, mergeCallTracks, validateCallPack, validateCallResults, type RecognizedCallTrack } from './productCall'
 
 type JobState = 'queued' | 'downloading' | 'requesting' | 'callback' | 'delivered' | 'failed'
 type ResultBody = { result: string } | { message: string, code: number, api_request_completed: boolean }
@@ -44,7 +45,9 @@ interface Job {
   status?: number
   outcome?: 'success' | 'error'
   scenario?: TextScenario
-  category?: 'text' | 'audio'
+  category?: 'text' | 'audio' | 'call'
+  trackCount?: number
+  trackFallback?: boolean
 }
 
 const MAX_ACTIVE = 32
@@ -69,7 +72,7 @@ function validCallback(raw: unknown, domain: string): string {
   return verdict.url
 }
 
-function readRequest(raw: string, domain: string, category: 'text' | 'audio'): { input: RequestInput, ttl: number } {
+function readRequest(raw: string, domain: string, category: 'text' | 'audio' | 'call'): { input: RequestInput, ttl: number } {
   if (Buffer.byteLength(raw) > MAX_PROMPT_BYTES) throw new SettingsError(413, 'Text request is too large')
   let body: Record<string, unknown>
   try {
@@ -79,8 +82,8 @@ function readRequest(raw: string, domain: string, category: 'text' | 'audio'): {
   }
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new SettingsError(400, 'JSON object expected')
   const ttl = Number(body.ttl)
-  const duration = Number.isInteger(ttl) && ttl > 0 ? Math.min(ttl, MAX_TTL) : category === 'audio' ? 14400 : 300
-  if (category === 'audio') {
+  const duration = Number.isInteger(ttl) && ttl > 0 ? Math.min(ttl, MAX_TTL) : category === 'text' ? 300 : 14400
+  if (category === 'audio' || category === 'call') {
     if (body.payload_provider !== 'audio' || !body.prompt || typeof body.prompt !== 'object' || Array.isArray(body.prompt)) {
       throw new SettingsError(400, 'Audio prompt required')
     }
@@ -125,7 +128,7 @@ function readRequest(raw: string, domain: string, category: 'text' | 'audio'): {
 }
 
 /** Only a durable, tenant-scoped queue entry permits returning HTTP 202. */
-export async function enqueueProductRequest(kv: KeyValue, memberId: string, raw: string, category: 'text' | 'audio', now = Date.now()): Promise<string> {
+export async function enqueueProductRequest(kv: KeyValue, memberId: string, raw: string, category: 'text' | 'audio' | 'call', now = Date.now()): Promise<string> {
   let id = ''
   await withKeyLock(productSettingsKey(memberId), async () => {
     const portal = await getPortal(kv, memberId)
@@ -161,7 +164,7 @@ export async function productJobSummary(kv: KeyValue, memberId: string) {
   return (await readJobs(kv, memberId)).slice(-20).reverse().map(job => ({
     id: job.id, state: job.state, createdAt: job.createdAt, model: job.model,
     modelAttempts: job.modelAttempts, callbackAttempts: job.callbackAttempts, status: job.status,
-    outcome: job.outcome, scenario: job.scenario, category: job.category ?? 'text'
+    outcome: job.outcome, scenario: job.scenario, category: job.category ?? 'text', trackCount: job.trackCount, trackFallback: job.trackFallback
   }))
 }
 
@@ -226,15 +229,40 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
             item.state = 'downloading'
           })) return
           const model = await resolveAudioModel(kv, memberId)
-          const file = await downloadAudio(input.audio.url, portal.domain, input.audio.extension, input.audio.mime, send, job.expiresAt)
-          if (!await updateJob(kv, memberId, job.id, (item) => {
-            item.state = 'requesting'
-            item.modelAttempts++
-            item.model = model.model
-          })) return
-          callback = failure(input, true)
-          const answer = await transcribeAudio(model.baseUrl, model.key, model.model, file, input.audio.language, send, job.expiresAt)
-          callback = { url: input.callbackUrl, body: { result: answer } }
+          if (job.category === 'call') {
+            const recording = await downloadRecording(input.audio.url, portal.domain, true, send, job.expiresAt)
+            const pack = prepareCallPack(recording.bytes, input.audio.extension, input.audio.mime || recording.mime)
+            validateCallPack(pack)
+            const recognized: RecognizedCallTrack[] = []
+            for (const track of pack.tracks) {
+              const file = callTrackFile(pack, track)
+              if (!await updateJob(kv, memberId, job.id, (item) => {
+                item.state = 'requesting'
+                item.modelAttempts++
+                item.model = model.model
+                item.trackCount = pack.tracks.length
+                item.trackFallback = pack.fallback
+              })) return
+              callback = failure(input, true)
+              const result = await recognizeAudio(model.baseUrl, model.key, model.model, file, input.audio.language, send, job.expiresAt)
+              if (result) {
+                const item = { track, result }
+                validateCallResults([...recognized, item])
+                recognized.push(item)
+              }
+            }
+            callback = { url: input.callbackUrl, body: { result: mergeCallTracks(recognized) } }
+          } else {
+            const file = await downloadAudio(input.audio.url, portal.domain, input.audio.extension, input.audio.mime, send, job.expiresAt)
+            if (!await updateJob(kv, memberId, job.id, (item) => {
+              item.state = 'requesting'
+              item.modelAttempts++
+              item.model = model.model
+            })) return
+            callback = failure(input, true)
+            const answer = await transcribeAudio(model.baseUrl, model.key, model.model, file, input.audio.language, send, job.expiresAt)
+            callback = { url: input.callbackUrl, body: { result: answer } }
+          }
         } else {
           const model = await resolveTextModel(kv, memberId, job.scenario)
           if (!await updateJob(kv, memberId, job.id, (item) => {
@@ -256,7 +284,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
           callback = { url: input.callbackUrl, body: { result: validateScenarioResult(input.promptCode, restored, input.constraints) } }
         }
       } catch (error) {
-        if (error instanceof SettingsError && error.status === 429 && job.modelAttempts < 1) {
+        if (error instanceof SettingsError && error.status === 429 && job.modelAttempts < 1 && job.category !== 'call') {
           await updateJob(kv, memberId, job.id, (item) => {
             item.state = 'queued'
             item.nextAt = now + 5000

@@ -27,11 +27,12 @@ export default defineEventHandler(async (event) => {
   const getPortalDomain = async (id: string) => (await getPortal(kv, id))?.domain ?? null
 
   if (productModeEnabled(useRuntimeConfig(event).public.productMode)) {
-    const memberId = memberIdFromSegment(segment, encKey, category === 'audio' ? 'product-audio' : undefined)
-    if ((category !== 'text' && category !== 'audio') || !memberId || !await getPortalDomain(memberId)) {
+    const scope = category === 'audio' ? 'product-audio' : (category === 'call' ? 'product-call' : undefined)
+    const memberId = memberIdFromSegment(segment, encKey, scope)
+    if ((category !== 'text' && category !== 'audio' && category !== 'call') || !memberId || !await getPortalDomain(memberId)) {
       throw createError({ statusCode: 404, statusMessage: 'unknown endpoint' })
     }
-    if (category === 'audio') {
+    if (category === 'audio' || category === 'call') {
       try {
         standAsrUrl()
       } catch {

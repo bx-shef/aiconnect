@@ -14,17 +14,19 @@ export function isEngineCategory(value: unknown): value is EngineCategory {
  * else's portal, and the request body (whose `auth` shape is still unmeasured) is not trusted to
  * say which portal it came from.
  */
-export function portalSegment(memberId: string, encKey: Buffer, scope?: 'product-audio'): string {
+type ProductScope = 'product-audio' | 'product-call'
+
+export function portalSegment(memberId: string, encKey: Buffer, scope?: ProductScope): string {
   return `${memberId.toLowerCase()}.${signature(memberId, encKey, scope)}`
 }
 
-function signature(memberId: string, encKey: Buffer, scope?: 'product-audio'): string {
+function signature(memberId: string, encKey: Buffer, scope?: ProductScope): string {
   const context = scope ? `${scope}:` : ''
   return createHmac('sha256', encKey).update(`aiconnect-engine:${context}${memberId.toLowerCase()}`).digest('base64url').slice(0, 22)
 }
 
 /** member_id from a valid portal segment; `null` for a malformed or forged one. */
-export function memberIdFromSegment(segment: string, encKey: Buffer, scope?: 'product-audio'): string | null {
+export function memberIdFromSegment(segment: string, encKey: Buffer, scope?: ProductScope): string | null {
   const m = /^([0-9a-z]{1,64})\.([\w-]{22})$/i.exec(segment ?? '')
   if (!m) return null
   const expected = Buffer.from(signature(m[1]!, encKey, scope))

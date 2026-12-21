@@ -27,6 +27,12 @@ export default defineEventHandler(async (event) => {
       name: 'AI Connect — речь',
       completionsUrl: joinSiteUrl(site, `/api/engine/${portalSegment(memberId, loadEncKey(), 'product-audio')}/audio`).toString()
     },
+    callEngine: {
+      category: 'call',
+      code: 'sh_aiconnect_call',
+      name: 'AI Connect — видеозвонки',
+      completionsUrl: joinSiteUrl(site, `/api/engine/${portalSegment(memberId, loadEncKey(), 'product-call')}/call`).toString()
+    },
     audioAvailable,
     jobs: await productJobSummary(kv, memberId)
   }
