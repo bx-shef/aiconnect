@@ -33,7 +33,7 @@ export function providerBaseUrl(kind: ProviderKind, value: string, allowed = pro
 
 const MAX_REPLY_BYTES = 64 * 1024
 
-async function readSmallJson(response: Response, maxBytes = MAX_REPLY_BYTES): Promise<unknown> {
+export async function readSmallJson(response: Response, maxBytes = MAX_REPLY_BYTES): Promise<unknown> {
   if (!response.body) return null
   const reader = response.body.getReader()
   const decoder = new TextDecoder()

@@ -1,17 +1,18 @@
 import { randomUUID } from 'node:crypto'
-import { PROVIDER_PRESETS, type ConnectionView, type ModelView, type ModelTest, type ProductSettingsView, type ProviderKind } from '#shared/productSettings'
+import { PROVIDER_PRESETS, modelCategory, type ConnectionView, type ModelView, type ModelTest, type ProductSettingsView, type ProviderKind } from '#shared/productSettings'
 import { decryptSecret, encryptSecret } from './secretCrypto'
 import { getPortal, productSettingsKey, type KeyValue } from './tokenStore'
 import { withKeyLock } from './keyLock'
 import { providerBaseUrl, SettingsError, testTextModel } from './productProvider'
 import { TEXT_SCENARIOS, type TextScenario, type TextRoutes } from '#shared/productScenarios'
+import { standAsrUrl, testAudioFile, transcribeAudio } from './productMedia'
 
 interface StoredConnection extends Omit<ConnectionView, 'hasKey'> {
   keyEnc: string
   revision: number
 }
 
-interface StoredModel extends ModelView {
+interface StoredModel extends Omit<ModelView, 'category'> {
   revision: number
 }
 
@@ -21,6 +22,7 @@ interface SettingsRecord {
   connections: StoredConnection[]
   models: StoredModel[]
   defaultTextModelId: string | null
+  defaultAudioModelId?: string | null
   textRoutes?: TextRoutes
 }
 
@@ -37,8 +39,11 @@ async function readSettings(kv: KeyValue, memberId: string): Promise<SettingsRec
 function view(record: SettingsRecord): ProductSettingsView {
   return {
     connections: record.connections.map(({ id, name, provider, baseUrl, keyEnc }) => ({ id, name, provider, baseUrl, hasKey: Boolean(keyEnc) })),
-    models: record.models.map(({ id, connectionId, name, model, test }) => ({ id, connectionId, name, model, test })),
+    models: record.models.map(({ id, connectionId, name, model, test }) => ({
+      id, connectionId, name, model, test, category: modelCategory(find(record.connections, connectionId, 'Подключение').provider)
+    })),
     defaultTextModelId: record.defaultTextModelId,
+    defaultAudioModelId: record.defaultAudioModelId ?? null,
     textRoutes: record.textRoutes ?? {}
   }
 }
@@ -60,6 +65,7 @@ export async function resolveTextModel(kv: KeyValue, memberId: string, scenario?
   const model = record.models.find(item => item.id === selected)
   if (!model) throw new SettingsError(409, 'Выберите текстовую модель в настройках AI Connect.')
   const connection = find(record.connections, model.connectionId, 'Подключение')
+  if (modelCategory(connection.provider) !== 'text') throw new SettingsError(409, 'Выберите текстовую модель.')
   return {
     id: model.id,
     model: model.model,
@@ -67,6 +73,16 @@ export async function resolveTextModel(kv: KeyValue, memberId: string, scenario?
     baseUrl: providerBaseUrl(connection.provider, connection.baseUrl),
     key: decryptSecret(connection.keyEnc)
   }
+}
+
+export async function resolveAudioModel(kv: KeyValue, memberId: string) {
+  await ensureInstalled(kv, memberId)
+  const record = await readSettings(kv, memberId)
+  const model = record.models.find(item => item.id === record.defaultAudioModelId)
+  if (!model) throw new SettingsError(409, 'Выберите модель распознавания речи.')
+  const connection = find(record.connections, model.connectionId, 'Подключение')
+  if (connection.provider !== 'standAsr') throw new SettingsError(409, 'Выберите модель распознавания речи.')
+  return { model: model.model, baseUrl: standAsrUrl(), key: decryptSecret(connection.keyEnc) }
 }
 
 function text(value: unknown, label: string, max: number, optional = false): string {
@@ -96,6 +112,9 @@ function saveConnection(record: SettingsRecord, body: Record<string, unknown>): 
   const baseUrl = providerBaseUrl(provider, text(body.baseUrl, 'Адрес API', 500, true))
   const key = text(body.key, 'API-ключ', 4096, true)
   const previous = id ? find(record.connections, id, 'Подключение') : null
+  if (previous && modelCategory(previous.provider) !== modelCategory(provider) && record.models.some(model => model.connectionId === previous.id)) {
+    throw new SettingsError(409, 'Сначала удалите модели этого подключения.')
+  }
   if (!previous && record.connections.length >= 30) throw new SettingsError(409, 'Достигнут предел подключений.')
   if (!key && (!previous?.keyEnc || previous.baseUrl !== baseUrl || previous.provider !== provider)) {
     throw new SettingsError(400, 'Введите API-ключ для этого подключения.')
@@ -117,17 +136,22 @@ function saveConnection(record: SettingsRecord, body: Record<string, unknown>): 
 function saveModel(record: SettingsRecord, body: Record<string, unknown>): void {
   const id = text(body.id, 'ID', 80, true)
   const connectionId = text(body.connectionId, 'Подключение', 80)
-  find(record.connections, connectionId, 'Подключение')
+  const connection = find(record.connections, connectionId, 'Подключение')
+  const category = modelCategory(connection.provider)
   const name = text(body.name, 'Название', 100)
   const model = text(body.model, 'Модель', 200)
   const previous = id ? find(record.models, id, 'Модель') : null
+  if (previous && modelCategory(find(record.connections, previous.connectionId, 'Подключение').provider) !== category) {
+    throw new SettingsError(409, 'Создайте отдельную модель для другой категории.')
+  }
   if (!previous && record.models.length >= 100) throw new SettingsError(409, 'Достигнут предел моделей.')
   const updated: StoredModel = { id: previous?.id ?? randomUUID(), connectionId, name, model, revision: (previous?.revision ?? 0) + 1 }
   if (previous?.connectionId === connectionId && previous.model === model) updated.test = previous.test
   if (previous) record.models[record.models.indexOf(previous)] = updated
   else {
     record.models.push(updated)
-    record.defaultTextModelId ??= updated.id
+    if (category === 'text') record.defaultTextModelId ??= updated.id
+    else record.defaultAudioModelId ??= updated.id
   }
 }
 
@@ -155,19 +179,32 @@ export async function changeProductSettings(kv: KeyValue, memberId: string, raw:
         const model = find(record.models, text(body.id, 'ID', 80), 'Модель')
         record.models = record.models.filter(item => item.id !== model.id)
         if (record.defaultTextModelId === model.id) record.defaultTextModelId = null
+        if (record.defaultAudioModelId === model.id) record.defaultAudioModelId = null
         record.textRoutes = Object.fromEntries(Object.entries(record.textRoutes ?? {}).filter(([, modelId]) => modelId !== model.id))
         break
       }
       case 'setDefaultModel':
-        record.defaultTextModelId = body.id === null ? null : find(record.models, text(body.id, 'ID', 80), 'Модель').id
+      case 'setAudioModel': {
+        const category = body.action === 'setAudioModel' ? 'audio' : 'text'
+        const model = body.id === null ? null : find(record.models, text(body.id, 'ID', 80), 'Модель')
+        if (model && modelCategory(find(record.connections, model.connectionId, 'Подключение').provider) !== category) {
+          throw new SettingsError(400, 'Модель не поддерживает эту категорию.')
+        }
+        if (category === 'audio') record.defaultAudioModelId = model?.id ?? null
+        else record.defaultTextModelId = model?.id ?? null
         break
+      }
       case 'setScenarioModel': {
         const scenario = text(body.scenario, 'Сценарий', 40)
         if (!Object.hasOwn(TEXT_SCENARIOS, scenario)) throw new SettingsError(400, 'Неизвестный сценарий.')
         if (body.id === null) record.textRoutes = Object.fromEntries(Object.entries(record.textRoutes ?? {}).filter(([key]) => key !== scenario))
         else {
           const routes = record.textRoutes ??= {}
-          routes[scenario as TextScenario] = find(record.models, text(body.id, 'ID', 80), 'Модель').id
+          const model = find(record.models, text(body.id, 'ID', 80), 'Модель')
+          if (modelCategory(find(record.connections, model.connectionId, 'Подключение').provider) !== 'text') {
+            throw new SettingsError(400, 'Выберите текстовую модель.')
+          }
+          routes[scenario as TextScenario] = model.id
         }
         break
       }
@@ -181,7 +218,8 @@ export async function changeProductSettings(kv: KeyValue, memberId: string, raw:
 
 /** Test only a saved model. If connection/model changed in flight, don't save a stale verdict. */
 export async function checkProductModel(kv: KeyValue, memberId: string, raw: unknown, send: typeof fetch = fetch): Promise<{ test: ModelTest, settings: ProductSettingsView }> {
-  const id = text(bodyOf(raw).id, 'ID', 80)
+  const body = bodyOf(raw)
+  const id = text(body.id, 'ID', 80)
   await ensureInstalled(kv, memberId)
   const record = await readSettings(kv, memberId)
   const model = find(record.models, id, 'Модель')
@@ -193,7 +231,16 @@ export async function checkProductModel(kv: KeyValue, memberId: string, raw: unk
   } catch {
     throw new SettingsError(503, 'Не удалось прочитать API-ключ. Сохраните его заново.')
   }
-  const verdict = await testTextModel(connection.provider, base, secret, model.model, send)
+  let verdict: { ok: boolean, message: string }
+  if (connection.provider === 'standAsr') {
+    const audio = testAudioFile(body.audio, body.extension)
+    try {
+      const message = await transcribeAudio(standAsrUrl(), secret, model.model, audio, 'ru', send)
+      verdict = { ok: true, message: message.slice(0, 300) }
+    } catch {
+      verdict = { ok: false, message: 'Не удалось распознать тестовую запись.' }
+    }
+  } else verdict = await testTextModel(connection.provider, base, secret, model.model, send)
   const test = { ...verdict, at: Date.now() }
   let settings!: ProductSettingsView
   await withKeyLock(productSettingsKey(memberId), async () => {
@@ -204,7 +251,7 @@ export async function checkProductModel(kv: KeyValue, memberId: string, raw: unk
     if (m.revision !== model.revision || c.id !== connection.id || c.revision !== connection.revision) {
       throw new SettingsError(409, 'Настройки изменились во время проверки. Повторите проверку.')
     }
-    m.test = test
+    m.test = connection.provider === 'standAsr' && test.ok ? { ...test, message: 'Тестовая запись распознана.' } : test
     await kv.setItem(productSettingsKey(memberId), current)
     settings = view(current)
   })

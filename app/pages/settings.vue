@@ -5,7 +5,7 @@ import { TEXT_SCENARIOS, type TextScenario } from '#shared/productScenarios'
 
 interface ProductJobSummary {
   id: string
-  state: 'queued' | 'requesting' | 'callback' | 'delivered' | 'failed'
+  state: 'queued' | 'downloading' | 'requesting' | 'callback' | 'delivered' | 'failed'
   createdAt: number
   model?: string
   modelAttempts: number
@@ -13,6 +13,7 @@ interface ProductJobSummary {
   status?: number
   outcome?: 'success' | 'error'
   scenario?: TextScenario
+  category?: 'text' | 'audio'
 }
 
 const sections = [
@@ -44,13 +45,18 @@ const notice = ref('')
 const lastTest = ref<ModelTest>()
 const testingId = ref('')
 const engine = ref<SpyEngine>()
+const audioEngine = ref<SpyEngine>()
+const audioAvailable = ref(false)
 const registered = ref<EngineRecord[]>([])
 const jobs = ref<ProductJobSummary[]>([])
 const registrationError = ref('')
 const registrationKnown = ref(false)
 const registrationState = computed(() => engine.value && registrationKnown.value ? engineState(engine.value, registered.value) : 'unknown')
+const audioRegistrationState = computed(() => audioEngine.value && registrationKnown.value ? engineState(audioEngine.value, registered.value) : 'unknown')
+const textModels = computed(() => state.value?.models.filter(item => item.category !== 'audio') ?? [])
+const audioModels = computed(() => state.value?.models.filter(item => item.category === 'audio') ?? [])
 const registrationLabels = { absent: 'Не зарегистрирован', ok: 'Зарегистрирован', stale: 'Требуется обновить адрес', unknown: 'Не удалось проверить регистрацию' }
-const jobLabels = { queued: 'В очереди', requesting: 'Запрос модели', callback: 'Доставка ответа', delivered: 'Доставлен', failed: 'Ошибка доставки' }
+const jobLabels = { queued: 'В очереди', downloading: 'Загрузка записи', requesting: 'Запрос модели', callback: 'Доставка ответа', delivered: 'Доставлен', failed: 'Ошибка доставки' }
 const providerOptions = Object.entries(PROVIDER_PRESETS).map(([value, item]) => ({ value, label: item.name }))
 
 const connection = reactive({ id: '', name: 'DeepSeek', provider: 'deepseek' as ProviderKind, baseUrl: '', key: '' })
@@ -98,8 +104,10 @@ async function loadEngine() {
   registrationError.value = ''
   registrationKnown.value = false
   try {
-    const result = await api.get<{ engine: SpyEngine, jobs: ProductJobSummary[] }>('/api/settings/engine', 5000)
+    const result = await api.get<{ engine: SpyEngine, audioEngine: SpyEngine, audioAvailable: boolean, jobs: ProductJobSummary[] }>('/api/settings/engine', 5000)
     engine.value = result.engine
+    audioEngine.value = result.audioEngine
+    audioAvailable.value = result.audioAvailable
     jobs.value = result.jobs
     registered.value = parseEngineList(await b24.call('ai.engine.list'))
     registrationKnown.value = true
@@ -108,12 +116,13 @@ async function loadEngine() {
   }
 }
 
-async function changeRegistration(register: boolean) {
-  if (busy.value || !engine.value || !registrationKnown.value) return
+async function changeRegistration(register: boolean, category: 'text' | 'audio' = 'text') {
+  const selected = category === 'audio' ? audioEngine.value : engine.value
+  if (busy.value || !selected || !registrationKnown.value) return
   busy.value = true
   registrationError.value = ''
   try {
-    const plan = register ? registerPlan([engine.value], registered.value) : unregisterPlan([engine.value], registered.value)
+    const plan = register ? registerPlan([selected], registered.value) : unregisterPlan([selected], registered.value)
     for (const call of plan) await b24.call(call.method, call.params)
     await loadEngine()
   } catch {
@@ -163,7 +172,7 @@ async function removeModel(item: ModelView) {
   if (await change({ action: 'deleteModel', id: item.id }, 'Модель удалена.') && model.id === item.id) editModel()
 }
 
-async function testModel(item: ModelView) {
+async function testModel(item: ModelView, file?: File) {
   if (busy.value) return
   busy.value = true
   testingId.value = item.id
@@ -171,7 +180,19 @@ async function testModel(item: ModelView) {
   notice.value = ''
   lastTest.value = undefined
   try {
-    const result = await api.post<{ test: ModelTest, settings: ProductSettingsView }>('/api/settings/test', { id: item.id })
+    let audio: string | undefined
+    let extension: string | undefined
+    if (file) {
+      if (file.size > 320 * 1024) throw new Error('Выберите короткую запись до 320 КБ.')
+      audio = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '')
+        reader.onerror = () => reject(new Error('Не удалось прочитать запись.'))
+        reader.readAsDataURL(file)
+      })
+      extension = file.name.split('.').pop() ?? ''
+    }
+    const result = await api.post<{ test: ModelTest, settings: ProductSettingsView }>('/api/settings/test', { id: item.id, audio, extension })
     state.value = result.settings
     lastTest.value = result.test
   } catch (e) {
@@ -180,6 +201,13 @@ async function testModel(item: ModelView) {
     busy.value = false
     testingId.value = ''
   }
+}
+
+function selectAudioTest(item: ModelView, event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (file) void testModel(item, file)
+  input.value = ''
 }
 
 const connectionName = (id: string) => state.value?.connections.find(item => item.id === id)?.name ?? 'Подключение недоступно'
@@ -393,11 +421,12 @@ onMounted(load)
                         {{ connectionName(item.connectionId) }} · {{ item.model }}
                       </p>
                       <p class="text-sm">
-                        {{ item.id === state.defaultTextModelId ? 'Модель текста по умолчанию · ' : '' }}{{ item.test ? (item.test.ok ? 'Проверена' : 'Ошибка проверки') : 'Не проверена' }}
+                        {{ item.id === state.defaultTextModelId ? 'Модель текста по умолчанию · ' : '' }}{{ item.id === state.defaultAudioModelId ? 'Модель речи по умолчанию · ' : '' }}{{ item.test ? (item.test.ok ? 'Проверена' : 'Ошибка проверки') : 'Не проверена' }}
                       </p>
                     </div>
                     <div class="flex flex-wrap gap-2">
                       <B24Button
+                        v-if="item.category !== 'audio'"
                         color="air-primary"
                         label="Проверить модель"
                         :loading="testingId === item.id"
@@ -405,6 +434,18 @@ onMounted(load)
                         data-testid="model-test"
                         @click="testModel(item)"
                       />
+                      <label
+                        v-else
+                        class="block text-sm"
+                      >
+                        Проверить короткой аудиозаписью
+                        <input
+                          type="file"
+                          accept="audio/*,.mp3,.m4a,.wav,.ogg,.webm"
+                          :disabled="busy"
+                          @change="selectAudioTest(item, $event)"
+                        >
+                      </label>
                       <B24Button
                         color="air-secondary"
                         label="Изменить"
@@ -504,7 +545,7 @@ onMounted(load)
                     class="w-full rounded-md border border-(--ui-color-base-4) bg-transparent px-3 py-2"
                     @change="change({ action: 'setDefaultModel', id: ($event.target as HTMLSelectElement).value || null }, 'Модель по умолчанию сохранена.')"
                   ><option value="">Не выбрана</option><option
-                    v-for="item in state.models"
+                    v-for="item in textModels"
                     :key="item.id"
                     :value="item.id"
                   >{{ item.name }}</option></select></label>
@@ -523,7 +564,7 @@ onMounted(load)
                       >
                         <option value="">Модель по умолчанию</option>
                         <option
-                          v-for="item in state.models"
+                          v-for="item in textModels"
                           :key="item.id"
                           :value="item.id"
                         >{{ item.name }}</option>
@@ -560,6 +601,53 @@ onMounted(load)
                         @click="loadEngine"
                       />
                     </div>
+                  </div>
+                </B24Card>
+                <B24Card>
+                  <h2 class="font-semibold mb-3">
+                    Распознавание речи
+                  </h2>
+                  <label class="block space-y-1 max-w-lg">
+                    <span>Модель ASR</span>
+                    <select
+                      :value="state.defaultAudioModelId ?? ''"
+                      :disabled="busy"
+                      class="w-full rounded-md border border-(--ui-color-base-4) bg-transparent px-3 py-2"
+                      @change="change({ action: 'setAudioModel', id: ($event.target as HTMLSelectElement).value || null }, 'Модель речи сохранена.')"
+                    >
+                      <option value="">Не выбрана</option>
+                      <option
+                        v-for="item in audioModels"
+                        :key="item.id"
+                        :value="item.id"
+                      >{{ item.name }}</option>
+                    </select>
+                  </label>
+                  <p class="mt-3 text-sm">
+                    {{ audioAvailable ? registrationLabels[audioRegistrationState] : 'Сервер распознавания не настроен.' }}
+                  </p>
+                  <p class="text-sm text-(--ui-color-base-2)">
+                    Распознавание отправляет аудиофайл на настроенный сервер. Эмоции и пакеты дорожек видеозвонка требуют отдельного адаптера.
+                  </p>
+                  <div class="mt-3 flex flex-wrap gap-2">
+                    <B24Button
+                      label="Зарегистрировать речь"
+                      color="air-primary"
+                      :disabled="busy || !audioAvailable || !registrationKnown || !state.defaultAudioModelId || audioRegistrationState === 'ok'"
+                      @click="changeRegistration(true, 'audio')"
+                    />
+                    <B24Button
+                      label="Отключить речь"
+                      color="air-secondary"
+                      :disabled="busy || !registrationKnown || audioRegistrationState === 'absent'"
+                      @click="changeRegistration(false, 'audio')"
+                    />
+                    <B24Button
+                      label="Обновить"
+                      color="air-secondary"
+                      :disabled="busy"
+                      @click="loadEngine"
+                    />
                   </div>
                 </B24Card>
               </template>

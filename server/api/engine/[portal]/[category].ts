@@ -12,8 +12,9 @@ import { getPortal } from '../../../utils/tokenStore'
 import { assertProductMode } from '../../../utils/productAccess'
 import { productModeEnabled } from '#shared/productSettings'
 import { memberIdFromSegment } from '../../../engine/address'
-import { enqueueTextRequest } from '../../../utils/productQueue'
+import { enqueueProductRequest } from '../../../utils/productQueue'
 import { SettingsError } from '../../../utils/productProvider'
+import { standAsrUrl } from '../../../utils/productMedia'
 
 const windows = new SlidingWindow()
 const CALLBACK_TIMEOUT_MS = 10_000
@@ -26,9 +27,16 @@ export default defineEventHandler(async (event) => {
   const getPortalDomain = async (id: string) => (await getPortal(kv, id))?.domain ?? null
 
   if (productModeEnabled(useRuntimeConfig(event).public.productMode)) {
-    const memberId = memberIdFromSegment(segment, encKey)
-    if (category !== 'text' || !memberId || !await getPortalDomain(memberId)) {
+    const memberId = memberIdFromSegment(segment, encKey, category === 'audio' ? 'product-audio' : undefined)
+    if ((category !== 'text' && category !== 'audio') || !memberId || !await getPortalDomain(memberId)) {
       throw createError({ statusCode: 404, statusMessage: 'unknown endpoint' })
+    }
+    if (category === 'audio') {
+      try {
+        standAsrUrl()
+      } catch {
+        throw createError({ statusCode: 503, statusMessage: 'audio engine not configured' })
+      }
     }
     if (event.method === 'GET' || event.method === 'HEAD') return { ready: true }
     if (event.method !== 'POST') throw createError({ statusCode: 405, statusMessage: 'method not allowed' })
@@ -36,7 +44,7 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 429, statusMessage: 'too many requests' })
     }
     try {
-      await enqueueTextRequest(kv, memberId, (await readRawBody(event)) || '')
+      await enqueueProductRequest(kv, memberId, (await readRawBody(event)) || '', category)
     } catch (error) {
       if (error instanceof SettingsError) throw createError({ statusCode: error.status, statusMessage: error.message })
       throw createError({ statusCode: 503, statusMessage: 'queue unavailable' })

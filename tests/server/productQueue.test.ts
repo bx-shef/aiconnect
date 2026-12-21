@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { changeProductSettings, getProductSettings } from '../../server/utils/productSettings'
-import { enqueueTextRequest, processTextJob, productJobSummary } from '../../server/utils/productQueue'
+import { enqueueProductRequest, enqueueTextRequest, processTextJob, productJobSummary } from '../../server/utils/productQueue'
 import { productJobsKey, removePortal, saveInstall, type KeyValue } from '../../server/utils/tokenStore'
 
 const data = new Map<string, unknown>()
@@ -168,5 +168,54 @@ describe('durable product queue', () => {
     await processTextJob(kv, 'one', send)
     await processTextJob(kv, 'one', send, Date.now() + 1000)
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered' })
+  })
+
+  it('routes audio to a separate ASR model and never sends the signed file URL to the provider', async () => {
+    vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://asr.example.test/private/v1')
+    const added = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', key: 'asr-key' })
+    const configured = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'ASR', model: 'large-v3-turbo', connectionId: added.connections[1]!.id })
+    const modelId = configured.models.find(model => model.category === 'audio')!.id
+    expect(configured.defaultAudioModelId).toBe(modelId)
+    expect(configured.defaultTextModelId).not.toBe(modelId)
+    expect(JSON.stringify(configured)).not.toContain('asr.example.test')
+    await expect(changeProductSettings(kv, 'one', { action: 'setDefaultModel', id: modelId })).rejects.toMatchObject({ status: 400 })
+    await expect(changeProductSettings(kv, 'one', { action: 'setScenarioModel', scenario: 'flows', id: modelId })).rejects.toMatchObject({ status: 400 })
+    const media = 'https://cdn-ru.bitrix24.ru/private/audio.mp3'
+    const body = JSON.stringify({
+      payload_provider: 'audio', prompt: { file: media, fileExtension: 'mp3', fields: { type: 'audio/mpeg' } },
+      payload_markers: { language: 'Русский' }, callbackUrl: callback, errorCallbackUrl: errorCallback, ttl: 120
+    })
+    const send = (async (url: string, init: RequestInit) => {
+      if (url === media) {
+        expect(init.headers).toBeUndefined()
+        return new Response(Uint8Array.from([0x49, 0x44, 0x33, 0, 0]), { headers: { 'Content-Type': 'audio/mpeg' } })
+      }
+      if (url.includes('asr.example.test')) {
+        const form = init.body as FormData
+        expect(form.get('model')).toBe('large-v3-turbo')
+        expect(form.get('file')).toBeInstanceOf(Blob)
+        expect(form.get('url')).toBeNull()
+        expect(init.headers).toMatchObject({ Authorization: 'Bearer asr-key' })
+        return Response.json({ text: 'Реальная форма ответа' })
+      }
+      expect(url).toBe(callback)
+      expect(JSON.parse(String(init.body))).toEqual({ result: 'Реальная форма ответа' })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueProductRequest(kv, 'one', body, 'audio')
+    expect(JSON.stringify(data.get(productJobsKey('one')))).not.toContain(media)
+    // A process stopped while downloading may safely resume without charging a second model call.
+    const jobs = data.get(productJobsKey('one')) as { state: string, modelAttempts: number }[]
+    jobs[0]!.state = 'downloading'
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ category: 'audio', model: 'large-v3-turbo', state: 'delivered', modelAttempts: 1 })
+  })
+
+  it('keeps the previous five-minute TTL for text without ttl', async () => {
+    const at = Date.now()
+    await enqueueTextRequest(kv, 'one', request({ ttl: undefined }), at)
+    const job = (data.get(productJobsKey('one')) as { expiresAt: number }[])[0]!
+    expect(job.expiresAt - at).toBe(300_000)
   })
 })

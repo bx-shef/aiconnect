@@ -4,12 +4,13 @@ import { getPortal, productJobsKey, productSettingsKey, type KeyValue } from './
 import { withKeyLock } from './keyLock'
 import { checkCallbackUrl } from './spy'
 import { completeTextModel, SettingsError } from './productProvider'
-import { resolveTextModel } from './productSettings'
+import { resolveAudioModel, resolveTextModel } from './productSettings'
 import { Shield } from './privacy/shield'
 import { SCENARIO_PROMPTS, scenarioPrompt, type ScenarioPrompt, type TextScenario } from '#shared/productScenarios'
 import { scenarioConstraints, validateScenarioResult } from './productScenarioResult'
+import { downloadAudio, transcribeAudio, validateMediaUrl } from './productMedia'
 
-type JobState = 'queued' | 'requesting' | 'callback' | 'delivered' | 'failed'
+type JobState = 'queued' | 'downloading' | 'requesting' | 'callback' | 'delivered' | 'failed'
 type ResultBody = { result: string } | { message: string, code: number, api_request_completed: boolean }
 
 interface RequestInput {
@@ -21,6 +22,7 @@ interface RequestInput {
   errorCallbackUrl: string
   promptCode?: ScenarioPrompt
   constraints?: ReturnType<typeof scenarioConstraints>
+  audio?: { url: string, extension: string, mime: string, language: string }
 }
 
 interface CallbackInput {
@@ -42,6 +44,7 @@ interface Job {
   status?: number
   outcome?: 'success' | 'error'
   scenario?: TextScenario
+  category?: 'text' | 'audio'
 }
 
 const MAX_ACTIVE = 32
@@ -66,7 +69,7 @@ function validCallback(raw: unknown, domain: string): string {
   return verdict.url
 }
 
-function readRequest(raw: string, domain: string): { input: RequestInput, ttl: number } {
+function readRequest(raw: string, domain: string, category: 'text' | 'audio'): { input: RequestInput, ttl: number } {
   if (Buffer.byteLength(raw) > MAX_PROMPT_BYTES) throw new SettingsError(413, 'Text request is too large')
   let body: Record<string, unknown>
   try {
@@ -74,15 +77,37 @@ function readRequest(raw: string, domain: string): { input: RequestInput, ttl: n
   } catch {
     throw new SettingsError(400, 'JSON object expected')
   }
-  if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.prompt !== 'string' || !body.prompt.trim()) {
-    throw new SettingsError(400, 'Prompt is required')
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new SettingsError(400, 'JSON object expected')
+  const ttl = Number(body.ttl)
+  const duration = Number.isInteger(ttl) && ttl > 0 ? Math.min(ttl, MAX_TTL) : category === 'audio' ? 14400 : 300
+  if (category === 'audio') {
+    if (body.payload_provider !== 'audio' || !body.prompt || typeof body.prompt !== 'object' || Array.isArray(body.prompt)) {
+      throw new SettingsError(400, 'Audio prompt required')
+    }
+    const prompt = body.prompt as Record<string, unknown>
+    const fields = prompt.fields && typeof prompt.fields === 'object' ? prompt.fields as Record<string, unknown> : {}
+    const markers = body.payload_markers && typeof body.payload_markers === 'object' ? body.payload_markers as Record<string, unknown> : {}
+    return {
+      input: {
+        prompt: '', role: '', json: false, maxTokens: 0,
+        callbackUrl: validCallback(body.callbackUrl, domain),
+        errorCallbackUrl: validCallback(body.errorCallbackUrl, domain),
+        audio: {
+          url: validateMediaUrl(prompt.file, domain),
+          extension: typeof prompt.fileExtension === 'string' ? prompt.fileExtension : '',
+          mime: typeof fields.type === 'string' ? fields.type : '',
+          language: typeof markers.language === 'string' ? markers.language : ''
+        }
+      },
+      ttl: duration
+    }
   }
+  if (typeof body.prompt !== 'string' || !body.prompt.trim()) throw new SettingsError(400, 'Prompt is required')
   const format = body.response_format ?? 'default'
   if (!['default', 'text', 'html', 'json', 'json_object'].includes(String(format))) {
     throw new SettingsError(400, 'Unsupported response format')
   }
   const number = Number(body.max_tokens)
-  const ttl = Number(body.ttl)
   const promptCode = scenarioPrompt(body.payload_raw, body.payload_provider)
   return {
     input: {
@@ -95,17 +120,17 @@ function readRequest(raw: string, domain: string): { input: RequestInput, ttl: n
       promptCode,
       constraints: scenarioConstraints(promptCode, body.payload_markers)
     },
-    ttl: Number.isInteger(ttl) && ttl > 0 ? Math.min(ttl, MAX_TTL) : 300
+    ttl: duration
   }
 }
 
 /** Only a durable, tenant-scoped queue entry permits returning HTTP 202. */
-export async function enqueueTextRequest(kv: KeyValue, memberId: string, raw: string, now = Date.now()): Promise<string> {
+export async function enqueueProductRequest(kv: KeyValue, memberId: string, raw: string, category: 'text' | 'audio', now = Date.now()): Promise<string> {
   let id = ''
   await withKeyLock(productSettingsKey(memberId), async () => {
     const portal = await getPortal(kv, memberId)
     if (!portal) throw new SettingsError(404, 'Portal not installed')
-    const { input, ttl } = readRequest(raw, portal.domain)
+    const { input, ttl } = readRequest(raw, portal.domain, category)
     const dedupKey = createHash('sha256').update(input.callbackUrl).digest('hex')
     const jobs = (await readJobs(kv, memberId)).filter(job => job.expiresAt > now)
     const existing = jobs.find(job => job.dedupKey === dedupKey)
@@ -120,18 +145,23 @@ export async function enqueueTextRequest(kv: KeyValue, memberId: string, raw: st
     jobs.push({
       id, dedupKey, state: 'queued', createdAt: now, expiresAt: now + ttl * 1000, nextAt: now,
       modelAttempts: 0, callbackAttempts: 0, payload: seal(input),
-      scenario: input.promptCode ? SCENARIO_PROMPTS[input.promptCode].scenario : undefined
+      scenario: input.promptCode ? SCENARIO_PROMPTS[input.promptCode].scenario : undefined,
+      category
     })
     await kv.setItem(productJobsKey(memberId), jobs)
   })
   return id
 }
 
+export function enqueueTextRequest(kv: KeyValue, memberId: string, raw: string, now = Date.now()): Promise<string> {
+  return enqueueProductRequest(kv, memberId, raw, 'text', now)
+}
+
 export async function productJobSummary(kv: KeyValue, memberId: string) {
   return (await readJobs(kv, memberId)).slice(-20).reverse().map(job => ({
     id: job.id, state: job.state, createdAt: job.createdAt, model: job.model,
     modelAttempts: job.modelAttempts, callbackAttempts: job.callbackAttempts, status: job.status,
-    outcome: job.outcome, scenario: job.scenario
+    outcome: job.outcome, scenario: job.scenario, category: job.category ?? 'text'
   }))
 }
 
@@ -183,34 +213,48 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
     if (!portal) return
     const job = await nextJob(kv, memberId, now)
     if (!job) return
-    if (job.state === 'queued' || job.state === 'requesting') {
+    if (job.state === 'queued' || job.state === 'downloading' || job.state === 'requesting') {
       const input = open<RequestInput>(job.payload!)
       if (job.state === 'requesting') {
         await updateJob(kv, memberId, job.id, item => prepareCallback(item, failure(input, true)))
         return
       }
-      if (!await updateJob(kv, memberId, job.id, (item) => {
-        item.state = 'requesting'
-        item.modelAttempts++
-      })) return
       let callback = failure(input)
       try {
-        const model = await resolveTextModel(kv, memberId, job.scenario)
-        if (!await updateJob(kv, memberId, job.id, (item) => {
-          item.model = model.model
-        })) return
-        const shield = new Shield()
-        const messages = shield.mask([
-          ...(input.role ? [{ role: 'system', content: input.role }] : []),
-          { role: 'user', content: input.prompt }
-        ])
-        callback = failure(input, true)
-        const answer = await completeTextModel({
-          kind: model.provider, model: model.model, key: model.key, baseUrl: model.baseUrl,
-          messages, maxTokens: input.maxTokens, json: input.json
-        }, send)
-        const restored = shield.restore(answer).split(model.key).join('[скрыто]')
-        callback = { url: input.callbackUrl, body: { result: validateScenarioResult(input.promptCode, restored, input.constraints) } }
+        if (input.audio) {
+          if (!await updateJob(kv, memberId, job.id, (item) => {
+            item.state = 'downloading'
+          })) return
+          const model = await resolveAudioModel(kv, memberId)
+          const file = await downloadAudio(input.audio.url, portal.domain, input.audio.extension, input.audio.mime, send, job.expiresAt)
+          if (!await updateJob(kv, memberId, job.id, (item) => {
+            item.state = 'requesting'
+            item.modelAttempts++
+            item.model = model.model
+          })) return
+          callback = failure(input, true)
+          const answer = await transcribeAudio(model.baseUrl, model.key, model.model, file, input.audio.language, send, job.expiresAt)
+          callback = { url: input.callbackUrl, body: { result: answer } }
+        } else {
+          const model = await resolveTextModel(kv, memberId, job.scenario)
+          if (!await updateJob(kv, memberId, job.id, (item) => {
+            item.state = 'requesting'
+            item.modelAttempts++
+            item.model = model.model
+          })) return
+          const shield = new Shield()
+          const messages = shield.mask([
+            ...(input.role ? [{ role: 'system', content: input.role }] : []),
+            { role: 'user', content: input.prompt }
+          ])
+          callback = failure(input, true)
+          const answer = await completeTextModel({
+            kind: model.provider, model: model.model, key: model.key, baseUrl: model.baseUrl,
+            messages, maxTokens: input.maxTokens, json: input.json
+          }, send)
+          const restored = shield.restore(answer).split(model.key).join('[скрыто]')
+          callback = { url: input.callbackUrl, body: { result: validateScenarioResult(input.promptCode, restored, input.constraints) } }
+        }
       } catch (error) {
         if (error instanceof SettingsError && error.status === 429 && job.modelAttempts < 1) {
           await updateJob(kv, memberId, job.id, (item) => {
