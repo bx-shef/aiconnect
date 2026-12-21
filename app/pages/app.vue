@@ -4,10 +4,14 @@
 import { isPortalAdmin } from '~/utils/profile'
 import { serverCheckFailure, serverProblems, type ServerProblem } from '~/utils/serverHealth'
 import { ApiError } from '~/composables/useApi'
+import { productModeEnabled, type ProductSettingsView } from '#shared/productSettings'
 
 const b24 = useB24()
 const confirmation = useInstallConfirmation()
 const api = useApi()
+const config = useRuntimeConfig()
+const product = computed(() => productModeEnabled(config.public.productMode))
+const settings = ref<ProductSettingsView>()
 const installStatus = ref<'confirmed' | 'pending'>()
 const isAdmin = ref(false)
 const loadError = ref('')
@@ -42,6 +46,11 @@ onMounted(async () => {
     // Wait for a pending installation before diagnosing its configuration.
     installStatus.value = await confirmation.check()
     await checkServer()
+    if (product.value) {
+      try {
+        settings.value = await api.get<ProductSettingsView>('/api/settings', 5000)
+      } catch { /* configuration diagnostics are displayed above */ }
+    }
   }
 })
 </script>
@@ -50,9 +59,12 @@ onMounted(async () => {
   <InPortalGate>
     <div class="p-4 sm:p-6 max-w-3xl mx-auto space-y-4">
       <h1 class="text-xl font-semibold">
-        aiconnect
+        AI Connect
       </h1>
-      <p>
+      <p v-if="product">
+        Подключайте собственные AI-модели к Битрикс24. Администратор управляет подключениями, моделями и сценариями.
+      </p>
+      <p v-else>
         Приложение подключает вашу собственную AI-модель (ваш API-ключ) к BitrixGPT: она появится
         в списках выбора модели в настройках BitrixGPT. Подключение провайдеров — в следующих версиях;
         пока администратору доступен шпион протокола — он показывает, что присылает BitrixGPT.
@@ -102,7 +114,20 @@ onMounted(async () => {
         data-testid="app-server-check-message"
       />
       <B24Button
-        v-if="isAdmin"
+        v-if="isAdmin && product"
+        color="air-primary"
+        label="Открыть настройки"
+        to="/settings"
+        data-testid="app-settings"
+      />
+      <p
+        v-if="product && isAdmin && settings"
+        class="text-sm text-(--ui-color-base-2)"
+      >
+        Подключений: {{ settings.connections.length }} · Моделей: {{ settings.models.length }}
+      </p>
+      <B24Button
+        v-if="isAdmin && !product"
         color="air-primary"
         label="Шпион протокола"
         to="/spy"

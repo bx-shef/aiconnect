@@ -25,8 +25,8 @@ export function useApi() {
       const res = await $fetch(url, { method, body: body as Record<string, unknown> | undefined, headers: await authHeaders(), ...(timeout ? { timeout, retry: 0 } : {}) })
       return res as T
     } catch (e) {
-      const err = e as { statusCode?: number, statusMessage?: string, data?: { statusMessage?: string, error?: string } }
-      const message = err.data?.statusMessage || err.data?.error || err.statusMessage || 'Сервер приложения не ответил'
+      const err = e as { statusCode?: number, statusMessage?: string, data?: { statusMessage?: string, error?: string, data?: { error?: string } } }
+      const message = err.data?.data?.error || err.data?.statusMessage || err.data?.error || err.statusMessage || 'Сервер приложения не ответил'
       throw new ApiError(err.statusCode ?? 0, message, err.data)
     }
   }

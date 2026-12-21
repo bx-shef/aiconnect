@@ -11,6 +11,7 @@
 import { DEFAULT_OAUTH_HOST } from './b24Host'
 import { decryptSecret, encryptSecret } from './secretCrypto'
 import { clearSpyData } from './spy'
+import { withKeyLock } from './keyLock'
 
 export interface PortalRecord {
   memberId: string
@@ -43,6 +44,7 @@ export interface KeyValue {
 
 const portalKey = (memberId: string) => `portal:${memberId.toLowerCase()}`
 const domainKey = (domain: string) => `domain:${domain.toLowerCase()}`
+export const productSettingsKey = (memberId: string) => `product:${memberId.toLowerCase()}`
 
 function isRecord(value: unknown): value is PortalRecord {
   const o = value as PortalRecord | null
@@ -119,9 +121,13 @@ export async function updateTokens(kv: KeyValue, memberId: string, tokens: { acc
 
 /** Удаление всего, что мы знаем о портале (событие удаления приложения), включая записи шпиона протокола. */
 export async function removePortal(kv: KeyValue, memberId: string): Promise<void> {
-  const prev = await getPortal(kv, memberId)
-  if (prev) await removeDomainIfOwned(kv, prev.domain, prev.memberId)
-  await kv.removeItem(portalKey(memberId))
+  // Keep the installation available for retry if deleting provider credentials fails.
+  await withKeyLock(productSettingsKey(memberId), async () => {
+    const prev = await getPortal(kv, memberId)
+    await kv.removeItem(productSettingsKey(memberId))
+    if (prev) await removeDomainIfOwned(kv, prev.domain, prev.memberId)
+    await kv.removeItem(portalKey(memberId))
+  })
   await clearSpyData(kv, memberId)
 }
 

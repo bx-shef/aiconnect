@@ -9,11 +9,13 @@ import { SlidingWindow } from '../../../utils/rateLimit'
 import { portalStore } from '../../../utils/requestContext'
 import { ENGINE_REQUESTS_PER_PORTAL } from '../../../utils/requestLimits'
 import { getPortal } from '../../../utils/tokenStore'
+import { assertProductMode } from '../../../utils/productAccess'
 
 const windows = new SlidingWindow()
 const CALLBACK_TIMEOUT_MS = 10_000
 
 export default defineEventHandler(async (event) => {
+  assertProductMode(event, false)
   const segment = getRouterParam(event, 'portal') ?? ''
   const category = getRouterParam(event, 'category') ?? ''
   const encKey = loadEncKey()

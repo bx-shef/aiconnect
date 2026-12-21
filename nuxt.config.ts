@@ -25,7 +25,9 @@ export default defineNuxtConfig({
       // Битрикс24 не принимает относительные адреса в event.bind.
       siteUrl: '',
       // Код приложения в Маркете / локального приложения — нужен pull-событиям и ссылкам.
-      b24AppCode: ''
+      b24AppCode: '',
+      // Product and research use separate deployment configurations.
+      productMode: false
     }
   },
 
