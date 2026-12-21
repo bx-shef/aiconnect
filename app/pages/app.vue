@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PortalFooter from '~/components/PortalFooter.vue'
 // Главная страница приложения в портале (пункт «Приложения» → aiconnect): что это и в каком
 // состоянии. Администратору — настройки именно текущего портала из проверенной серверной записи.
 import { isPortalAdmin } from '~/utils/profile'
@@ -7,6 +8,16 @@ import { ApiError } from '~/composables/useApi'
 import { productModeEnabled, type ProductSettingsView } from '#shared/productSettings'
 
 const b24 = useB24()
+const router = useRouter()
+const opening = ref(false)
+const sliderRouted = useState('aiconnect-slider-routed', () => false)
+async function openSettings() {
+  if (opening.value) return
+  opening.value = true
+  try {
+    if (!await b24.openPage('aiconnect-settings', 'AI Connect — настройки')) await router.push('/settings')
+  } finally { opening.value = false }
+}
 const confirmation = useInstallConfirmation()
 const api = useApi()
 const config = useRuntimeConfig()
@@ -36,7 +47,13 @@ async function checkServer(): Promise<void> {
 
 onMounted(async () => {
   if (!await b24.init()) return
-  b24.getOrThrow().parent.setTitle('aiconnect')
+  const target = b24.sliderPlace()
+  if (!sliderRouted.value && (target === 'aiconnect-settings' || target === 'aiconnect-help')) {
+    sliderRouted.value = true
+    await router.replace(target === 'aiconnect-settings' ? '/settings' : { path: '/help', query: { section: b24.sliderOption('section') } })
+    return
+  }
+  b24.getOrThrow().parent.setTitle('AI Connect')
   try {
     isAdmin.value = isPortalAdmin(await b24.call<unknown>('profile'), b24.getOrThrow().auth.isAdmin)
   } catch (e) {
@@ -67,7 +84,7 @@ onMounted(async () => {
       <p v-else>
         Приложение подключает вашу собственную AI-модель (ваш API-ключ) к BitrixGPT: она появится
         в списках выбора модели в настройках BitrixGPT. Подключение провайдеров — в следующих версиях;
-        пока администратору доступен шпион протокола — он показывает, что присылает BitrixGPT.
+        пока администратору доступен запись запросов BitrixGPT.
       </p>
 
       <B24Alert
@@ -117,8 +134,9 @@ onMounted(async () => {
         v-if="isAdmin && product"
         color="air-primary"
         label="Открыть настройки"
-        to="/settings"
+        :disabled="opening"
         data-testid="app-settings"
+        @click="openSettings"
       />
       <p
         v-if="product && isAdmin && settings"
@@ -129,7 +147,7 @@ onMounted(async () => {
       <B24Button
         v-if="isAdmin && !product"
         color="air-primary"
-        label="Шпион протокола"
+        label="Запись запросов BitrixGPT"
         to="/spy"
         data-testid="app-spy"
       />
@@ -139,6 +157,7 @@ onMounted(async () => {
         title="Не удалось узнать, кто открыл приложение"
         :description="loadError"
       />
+      <PortalFooter />
     </div>
   </InPortalGate>
 </template>

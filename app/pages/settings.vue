@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PortalFooter from '~/components/PortalFooter.vue'
 import { PROVIDER_PRESETS, productModeEnabled, type ConnectionView, type ModelView, type ModelTest, type ProductSettingsView, type ProviderKind } from '#shared/productSettings'
 import { engineState, executeRegistrationPlan, parseEngineList, registerPlan, unregisterPlan, type EngineRecord, type SpyEngine } from '~/utils/spy'
 import { TEXT_SCENARIOS, type TextScenario } from '#shared/productScenarios'
@@ -20,7 +21,7 @@ interface ProductJobSummary {
 
 const sections = [
   { id: 'scenarios', label: 'Настройка BitrixGPT', hint: 'Какие AI-сервисы будут выполнять задачи портала' },
-  { id: 'connections', label: 'Подключение AI', hint: 'Подключите сервис, в котором у вас есть API-ключ, и выберите его модель.' },
+  { id: 'connections', label: 'AI-сервисы и модели', hint: 'Подключите сервис, в котором у вас есть API-ключ, и выберите его модель.' },
   { id: 'license', label: 'Лицензия', hint: 'Активация AI Connect на этом портале' },
   { id: 'diagnostics', label: 'Журнал запросов', hint: 'Какие запросы обработаны и вернулся ли ответ в Битрикс24' },
   { id: 'developer', label: 'Разработчикам', hint: 'Исследование реальных запросов BitrixGPT' },
@@ -33,11 +34,22 @@ const api = useApi()
 const open = ref(false)
 const config = useRuntimeConfig()
 const product = computed(() => productModeEnabled(config.public.productMode))
-const section = computed<Section>(() => sections.find(item => item.id === route.query.section)?.id ?? (route.query.section === 'models' ? 'connections' : 'scenarios'))
+const section = ref<Section>(sections.find(item => item.id === route.query.section)?.id ?? (route.query.section === 'models' ? 'connections' : 'scenarios'))
+const router = useRouter()
+async function closeSettings() {
+  if (b24.sliderPlace() === 'aiconnect-settings' || b24.get()?.placement.isSliderMode) {
+    void b24.getOrThrow().parent.closeApplication().catch(() => router.push('/app'))
+    return
+  }
+  await router.push('/app')
+}
 const current = computed(() => sections.find(item => item.id === section.value)!)
 const nav = computed(() => sections.map(item => ({
   label: item.label, description: item.hint, active: item.id === section.value,
-  to: { path: '/settings', query: { section: item.id } }, onSelect: () => { open.value = false }
+  onSelect: () => {
+    section.value = item.id
+    open.value = false
+  }
 })))
 
 const state = ref<ProductSettingsView>()
@@ -293,6 +305,7 @@ function selectSampleTest(item: ModelView, event: Event) {
   input.value = ''
 }
 
+const configuredModelLabel = (item: ModelView) => item.category === 'audio' ? 'Распознавание речи' : item.category === 'file' ? 'Документы и изображения' : 'Текстовые задачи'
 const connectionName = (id: string) => state.value?.connections.find(item => item.id === id)?.name ?? 'Подключение недоступно'
 const goToModel = () => document.getElementById('model-editor')?.scrollIntoView({ behavior: 'smooth' })
 
@@ -432,7 +445,7 @@ onMounted(load)
                         @update:model-value="chooseProvider"
                       />
                     </label>
-                    <label class="block space-y-1"><span>Название в настройках</span><B24Input
+                    <label class="block space-y-1"><span>Название подключения</span><B24Input
                       v-model="connection.name"
                       required
                       class="w-full"
@@ -474,7 +487,7 @@ onMounted(load)
                         v-if="state.connections.length"
                         type="button"
                         color="air-secondary"
-                        label="Выбрать модель сервиса"
+                        label="Настроить модель"
                         @click="goToModel"
                       />
                     </div>
@@ -501,7 +514,7 @@ onMounted(load)
                         {{ item.name }}
                       </h2>
                       <p class="text-sm text-(--ui-color-base-2)">
-                        {{ connectionName(item.connectionId) }} · {{ item.model }}
+                        {{ configuredModelLabel(item) }} · {{ connectionName(item.connectionId) }}
                       </p>
                       <p class="text-sm">
                         {{ item.id === state.defaultTextModelId ? 'Модель текста по умолчанию · ' : '' }}{{ item.id === state.defaultAudioModelId ? 'Модель речи по умолчанию · ' : '' }}{{ item.test ? (item.test.ok ? 'Проверена' : 'Ошибка проверки') : 'Не проверена' }}
@@ -579,7 +592,7 @@ onMounted(load)
                     <B24FormField
                       v-if="modelPresets.length"
                       label="Рекомендуемые модели"
-                      description="Выберите готовый вариант или впишите другую модель из каталога сервиса."
+                      description="Выберите готовый вариант. Для своей модели откройте дополнительные настройки."
                     >
                       <B24SelectMenu
                         :model-value="model.model"
@@ -588,18 +601,37 @@ onMounted(load)
                         @update:model-value="selectPreset(String($event))"
                       />
                     </B24FormField>
-                    <label class="block space-y-1"><span>Модель из каталога сервиса (можно указать вручную)</span><B24Input
-                      v-model="model.model"
+                    <B24Accordion
+                      v-if="modelPresets.length"
+                      :items="[{ label: 'Дополнительные настройки модели' }]"
+                    >
+                      <template #body>
+                        <label class="block space-y-1"><span>Идентификатор модели в каталоге сервиса</span><B24Input
+                          v-model="model.model"
+                          required
+                          placeholder="deepseek-flash"
+                          class="w-full"
+                          data-testid="model-id"
+                        /></label>
+                        <label class="block space-y-1"><span>Своё название (необязательно)</span><B24Input
+                          v-model="model.name"
+                          class="w-full"
+                          data-testid="model-name"
+                        /></label>
+                      </template>
+                    </B24Accordion>
+                    <B24FormField
+                      v-else
+                      label="Идентификатор модели из каталога сервиса"
                       required
-                      placeholder="deepseek-flash"
-                      class="w-full"
-                      data-testid="model-id"
-                    /></label>
-                    <label class="block space-y-1"><span>Своё название (необязательно)</span><B24Input
-                      v-model="model.name"
-                      class="w-full"
-                      data-testid="model-name"
-                    /></label>
+                    >
+                      <B24Input
+                        v-model="model.model"
+                        class="w-full"
+                        required
+                        data-testid="model-id"
+                      />
+                    </B24FormField>
                     <p class="text-sm text-(--ui-color-base-2)">
                       Проверка отправляет тестовый запрос провайдеру. Для аудио и файлов можно выбрать контрольный образец.
                     </p>
@@ -607,7 +639,8 @@ onMounted(load)
                       <B24Button
                         type="submit"
                         color="air-primary"
-                        label="Сохранить"
+                        label="Сохранить модель"
+                        :disabled="!model.model.trim()"
                         :loading="busy"
                         data-testid="model-save"
                       /><B24Button
@@ -623,6 +656,20 @@ onMounted(load)
               </template>
 
               <template v-else-if="section === 'scenarios'">
+                <B24Alert
+                  v-if="!state.models.length"
+                  color="air-primary-warning"
+                  title="Сначала подключите AI-сервис"
+                >
+                  <template #description>
+                    <p>Выберите сервис, укажите ключ и сохраните модель. Затем вернитесь сюда, чтобы назначить её задачам BitrixGPT.</p>
+                    <B24Button
+                      label="Подключить AI-сервис"
+                      color="air-secondary"
+                      @click="section = 'connections'"
+                    />
+                  </template>
+                </B24Alert>
                 <B24Card>
                   <h2 class="font-semibold mb-3">
                     Текстовые задачи BitrixGPT
@@ -635,26 +682,30 @@ onMounted(load)
                     class="w-full"
                     @update:model-value="change({ action: 'setDefaultModel', id: $event || null }, 'Модель по умолчанию сохранена.')"
                   /></label>
-                  <details class="mt-5">
-                    <summary>Выбрать другие AI для отдельных задач</summary>
-                    <div class="mt-3 grid gap-4 sm:grid-cols-2">
-                      <label
-                        v-for="(label, scenario) in TEXT_SCENARIOS"
-                        :key="scenario"
-                        class="block space-y-1"
-                      >
-                        <span>{{ label }}</span>
-                        <B24SelectMenu
-                          :model-value="state.textRoutes?.[scenario] ?? ''"
-                          :items="scenarioOptions"
-                          value-key="value"
-                          :disabled="busy"
-                          class="w-full"
-                          @update:model-value="change({ action: 'setScenarioModel', scenario, id: $event || null }, 'Модель сценария сохранена.')"
-                        />
-                      </label>
-                    </div>
-                  </details>
+                  <B24Accordion
+                    class="mt-5"
+                    :items="[{ label: 'Выбрать другие модели для отдельных задач' }]"
+                  >
+                    <template #body>
+                      <div class="mt-3 grid gap-4 sm:grid-cols-2">
+                        <label
+                          v-for="(label, scenario) in TEXT_SCENARIOS"
+                          :key="scenario"
+                          class="block space-y-1"
+                        >
+                          <span>{{ label }}</span>
+                          <B24SelectMenu
+                            :model-value="state.textRoutes?.[scenario] ?? ''"
+                            :items="scenarioOptions"
+                            value-key="value"
+                            :disabled="busy"
+                            class="w-full"
+                            @update:model-value="change({ action: 'setScenarioModel', scenario, id: $event || null }, 'Модель сценария сохранена.')"
+                          />
+                        </label>
+                      </div>
+                    </template>
+                  </B24Accordion>
                   <p class="mt-3 text-sm text-(--ui-color-base-2)">
                     Зарегистрируйте движок, затем выберите «AI Connect — текст» в штатных настройках BitrixGPT.
                   </p>
@@ -832,7 +883,7 @@ onMounted(load)
               <template v-else-if="section === 'developer'">
                 <B24Card class="space-y-4">
                   <h2 class="font-semibold">
-                    Запись запросов BitrixGPT (режим шпиона)
+                    Запись запросов BitrixGPT
                   </h2>
                   <p>На разрешённом тестовом портале можно на час включить запись текстов запросов и системных инструкций. Запись работает параллельно с обычной обработкой AI. Тексты могут содержать тестовые данные портала.</p>
                   <p v-if="trace && !trace.available">
@@ -868,14 +919,15 @@ onMounted(load)
                       @click="updateTrace('clear')"
                     />
                   </div>
-                  <details
-                    v-for="entry in trace?.entries"
-                    :key="entry.id"
-                    class="border-b py-2"
+                  <B24Accordion
+                    v-if="trace?.entries.length"
+                    :items="trace.entries.map(entry => ({ ...entry, value: entry.id, label: new Date(entry.at).toLocaleString('ru-RU') + ' · ' + entry.category }))"
+                    type="multiple"
                   >
-                    <summary>{{ new Date(entry.at).toLocaleString('ru-RU') }} · {{ entry.category }}</summary>
-                    <pre class="whitespace-pre-wrap break-all text-sm">{{ JSON.stringify(entry.request, null, 2) }}</pre>
-                  </details>
+                    <template #body="{ item }">
+                      <pre class="whitespace-pre-wrap break-all text-sm">{{ JSON.stringify(item.request, null, 2) }}</pre>
+                    </template>
+                  </B24Accordion>
                 </B24Card>
               </template>
               <template v-else-if="section === 'support'">
@@ -979,10 +1031,11 @@ onMounted(load)
                 </B24Card>
               </template>
             </template>
+            <PortalFooter :section="section" />
             <B24Button
               color="air-secondary"
-              label="В приложение"
-              to="/app"
+              label="Закрыть настройки"
+              @click="closeSettings"
             />
           </div>
         </template>
