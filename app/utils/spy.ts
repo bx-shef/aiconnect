@@ -71,3 +71,12 @@ export function unregisterPlan(engines: SpyEngine[], registered: EngineRecord[])
     .filter(e => engineState(e, registered) !== 'absent')
     .map(e => ({ method: 'ai.engine.unregister' as const, params: { code: e.code } }))
 }
+
+/** Refresh the portal state even when only the first operation of a plan succeeds. */
+export async function executeRegistrationPlan(calls: EngineCall[], execute: (call: EngineCall) => Promise<unknown>, refresh: () => Promise<void>): Promise<void> {
+  try {
+    for (const call of calls) await execute(call)
+  } finally {
+    await refresh()
+  }
+}

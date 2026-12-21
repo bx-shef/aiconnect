@@ -9,7 +9,7 @@ export default defineEventHandler(async (event) => {
   const { kv, memberId } = await requireProductAdmin(event)
   const config = useRuntimeConfig(event)
   const site = config.public.siteUrl || siteUrlFallback(getRequestURL(event).origin, config.app.baseURL)
-  const segment = portalSegment(memberId, loadEncKey())
+  const segment = portalSegment(memberId, loadEncKey(), 'product-text')
   let audioAvailable = false
   try {
     audioAvailable = Boolean(standAsrUrl())

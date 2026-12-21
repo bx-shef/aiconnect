@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { PROVIDER_PRESETS, productModeEnabled, type ConnectionView, type ModelView, type ModelTest, type ProductSettingsView, type ProviderKind } from '#shared/productSettings'
-import { engineState, parseEngineList, registerPlan, unregisterPlan, type EngineRecord, type SpyEngine } from '~/utils/spy'
+import { engineState, executeRegistrationPlan, parseEngineList, registerPlan, unregisterPlan, type EngineRecord, type SpyEngine } from '~/utils/spy'
 import { TEXT_SCENARIOS, type TextScenario } from '#shared/productScenarios'
 
 interface ProductJobSummary {
@@ -129,10 +129,11 @@ async function changeRegistration(register: boolean, category: 'text' | 'audio' 
   registrationError.value = ''
   try {
     const plan = register ? registerPlan([selected], registered.value) : unregisterPlan([selected], registered.value)
-    for (const call of plan) await b24.call(call.method, call.params)
-    await loadEngine()
+    await executeRegistrationPlan(plan, call => b24.call(call.method, call.params), loadEngine)
   } catch {
-    registrationError.value = 'Битрикс24 отклонил изменение регистрации. Обновите состояние и повторите.'
+    registrationError.value = registrationKnown.value
+      ? 'Битрикс24 отклонил изменение регистрации. Состояние обновлено, можно повторить.'
+      : 'Битрикс24 отклонил изменение регистрации. Сначала обновите состояние.'
   } finally {
     busy.value = false
   }

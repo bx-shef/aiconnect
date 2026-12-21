@@ -14,7 +14,7 @@ export function isEngineCategory(value: unknown): value is EngineCategory {
  * else's portal, and the request body (whose `auth` shape is still unmeasured) is not trusted to
  * say which portal it came from.
  */
-type ProductScope = 'product-audio' | 'product-call'
+type ProductScope = 'product-text' | 'product-audio' | 'product-call'
 
 export function portalSegment(memberId: string, encKey: Buffer, scope?: ProductScope): string {
   return `${memberId.toLowerCase()}.${signature(memberId, encKey, scope)}`
