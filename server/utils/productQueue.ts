@@ -9,6 +9,8 @@ import { Shield } from './privacy/shield'
 import { SCENARIO_PROMPTS, scenarioPrompt, type ScenarioPrompt, type TextScenario } from '#shared/productScenarios'
 import { scenarioConstraints, validateScenarioResult } from './productScenarioResult'
 import { downloadAudio, downloadRecording, recognizeAudio, transcribeAudio, validateMediaUrl } from './productMedia'
+import { requireProductLicense } from './productLicense'
+import { recordProductTrace } from './productTrace'
 import { prepareCallPack, callTrackFile, mergeCallTracks, validateCallPack, validateCallResults, type RecognizedCallTrack } from './productCall'
 
 type JobState = 'queued' | 'downloading' | 'requesting' | 'callback' | 'delivered' | 'failed'
@@ -152,6 +154,7 @@ export async function enqueueProductRequest(kv: KeyValue, memberId: string, raw:
       category
     })
     await kv.setItem(productJobsKey(memberId), jobs)
+    await recordProductTrace(kv, memberId, id, category, raw).catch(() => {})
   })
   return id
 }
@@ -224,6 +227,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
       }
       let callback = failure(input)
       try {
+        await requireProductLicense(kv, memberId)
         if (input.audio) {
           if (!await updateJob(kv, memberId, job.id, (item) => {
             item.state = 'downloading'
@@ -284,6 +288,9 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
           callback = { url: input.callbackUrl, body: { result: validateScenarioResult(input.promptCode, restored, input.constraints) } }
         }
       } catch (error) {
+        if (error instanceof SettingsError && error.status === 403 && error.message === 'Активируйте лицензию AI Connect в настройках.') {
+          callback = { url: input.errorCallbackUrl, body: { message: error.message, code: 403, api_request_completed: false } }
+        }
         if (error instanceof SettingsError && error.status === 429 && job.modelAttempts < 1 && job.category !== 'call') {
           await updateJob(kv, memberId, job.id, (item) => {
             item.state = 'queued'

@@ -17,5 +17,5 @@ export async function requireProductAdmin(event: H3Event) {
   const kv = portalStore()
   const portal = await getPortalByDomain(kv, user.portal.domain)
   if (!portal || portal.memberId !== user.portal.memberId) throw createError({ statusCode: 409, statusMessage: 'portal not installed' })
-  return { kv, memberId: portal.memberId }
+  return { kv, memberId: portal.memberId, userId: user.userId, domain: portal.domain }
 }
