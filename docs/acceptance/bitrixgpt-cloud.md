@@ -1,6 +1,6 @@
 # Облачная приёмка инструментов BitrixGPT
 
-> Last reviewed: 2026-12-18
+> Last reviewed: 2026-12-21
 
 Контур — `b24-85du08.bitrix24.ru`. Задача [#19](https://github.com/bx-shef/aiconnect/issues/19).
 Эталон — [матрица приёмки Tools AI от 17 декабря](https://github.com/bx-shef/toolsai/blob/1c29b84d66d8f1423a2d967e122c639dc2935b35/docs/private/acceptance/bitrixgpt-tools.md).
