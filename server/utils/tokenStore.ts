@@ -45,6 +45,7 @@ export interface KeyValue {
 const portalKey = (memberId: string) => `portal:${memberId.toLowerCase()}`
 const domainKey = (domain: string) => `domain:${domain.toLowerCase()}`
 export const productSettingsKey = (memberId: string) => `product:${memberId.toLowerCase()}`
+export const productJobsKey = (memberId: string) => `productJobs:${memberId.toLowerCase()}`
 
 function isRecord(value: unknown): value is PortalRecord {
   const o = value as PortalRecord | null
@@ -125,6 +126,7 @@ export async function removePortal(kv: KeyValue, memberId: string): Promise<void
   await withKeyLock(productSettingsKey(memberId), async () => {
     const prev = await getPortal(kv, memberId)
     await kv.removeItem(productSettingsKey(memberId))
+    await kv.removeItem(productJobsKey(memberId))
     if (prev) await removeDomainIfOwned(kv, prev.domain, prev.memberId)
     await kv.removeItem(portalKey(memberId))
   })

@@ -33,7 +33,7 @@ export function providerBaseUrl(kind: ProviderKind, value: string, allowed = pro
 
 const MAX_REPLY_BYTES = 64 * 1024
 
-async function readSmallJson(response: Response): Promise<unknown> {
+async function readSmallJson(response: Response, maxBytes = MAX_REPLY_BYTES): Promise<unknown> {
   if (!response.body) return null
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -44,13 +44,62 @@ async function readSmallJson(response: Response): Promise<unknown> {
       const chunk = await reader.read()
       if (chunk.done) break
       size += chunk.value.byteLength
-      if (size > MAX_REPLY_BYTES) throw new Error('Response too large')
+      if (size > maxBytes) throw new Error('Response too large')
       text += decoder.decode(chunk.value, { stream: true })
     }
     return JSON.parse(text + decoder.decode())
   } finally {
     await reader.cancel().catch(() => {})
   }
+}
+
+export interface TextCompletion {
+  kind: ProviderKind
+  baseUrl: string
+  key: string
+  model: string
+  messages: { role: string, content: string }[]
+  maxTokens: number
+  json: boolean
+}
+
+/** A failed completion never exposes upstream response bodies or credentials. */
+export async function completeTextModel(input: TextCompletion, send = fetch): Promise<string> {
+  const options = input.kind === 'openai'
+    ? { max_completion_tokens: input.maxTokens }
+    : { max_tokens: input.maxTokens, ...(input.kind === 'deepseek' ? { thinking: { type: 'disabled' } } : {}) }
+  const response = await send(`${input.baseUrl}/chat/completions`, {
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(60_000),
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${input.key}` },
+    body: JSON.stringify({
+      model: input.model,
+      messages: input.messages,
+      ...options,
+      ...(input.json ? { response_format: { type: 'json_object' } } : {}),
+      stream: false
+    })
+  })
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {})
+    throw new SettingsError(response.status, `Provider HTTP ${response.status}`)
+  }
+  const body = await readSmallJson(response, 1024 * 1024) as { choices?: { message?: { content?: unknown }, finish_reason?: string }[] } | null
+  const choice = body?.choices?.[0]
+  const answer = choice?.message?.content
+  if (typeof answer !== 'string' || !answer.trim() || choice?.finish_reason === 'length') {
+    throw new SettingsError(502, 'Provider returned an incomplete answer')
+  }
+  if (input.json) {
+    try {
+      const parsed = JSON.parse(answer)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid JSON object')
+    } catch {
+      throw new SettingsError(502, 'Provider returned invalid JSON')
+    }
+  }
+  return answer
 }
 
 /** One real, bounded completion on the explicitly selected model. Never returns upstream errors verbatim. */

@@ -49,6 +49,22 @@ export async function getProductSettings(kv: KeyValue, memberId: string): Promis
   return view(await readSettings(kv, memberId))
 }
 
+/** Server-side only. Resolve the active default text model to its approved endpoint and key. */
+export async function resolveTextModel(kv: KeyValue, memberId: string) {
+  await ensureInstalled(kv, memberId)
+  const record = await readSettings(kv, memberId)
+  const model = record.models.find(item => item.id === record.defaultTextModelId)
+  if (!model) throw new SettingsError(409, 'Выберите текстовую модель в настройках AI Connect.')
+  const connection = find(record.connections, model.connectionId, 'Подключение')
+  return {
+    id: model.id,
+    model: model.model,
+    provider: connection.provider,
+    baseUrl: providerBaseUrl(connection.provider, connection.baseUrl),
+    key: decryptSecret(connection.keyEnc)
+  }
+}
+
 function text(value: unknown, label: string, max: number, optional = false): string {
   if (value === undefined && optional) return ''
   if (typeof value !== 'string' || (!optional && !value.trim()) || value.length > max || Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {

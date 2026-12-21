@@ -1,5 +1,17 @@
 <script setup lang="ts">
 import { PROVIDER_PRESETS, productModeEnabled, type ConnectionView, type ModelView, type ModelTest, type ProductSettingsView, type ProviderKind } from '#shared/productSettings'
+import { engineState, parseEngineList, registerPlan, unregisterPlan, type EngineRecord, type SpyEngine } from '~/utils/spy'
+
+interface ProductJobSummary {
+  id: string
+  state: 'queued' | 'requesting' | 'callback' | 'delivered' | 'failed'
+  createdAt: number
+  model?: string
+  modelAttempts: number
+  callbackAttempts: number
+  status?: number
+  outcome?: 'success' | 'error'
+}
 
 const sections = [
   { id: 'connections', label: 'Подключения', hint: 'Провайдеры и API-ключи' },
@@ -29,6 +41,14 @@ const error = ref('')
 const notice = ref('')
 const lastTest = ref<ModelTest>()
 const testingId = ref('')
+const engine = ref<SpyEngine>()
+const registered = ref<EngineRecord[]>([])
+const jobs = ref<ProductJobSummary[]>([])
+const registrationError = ref('')
+const registrationKnown = ref(false)
+const registrationState = computed(() => engine.value && registrationKnown.value ? engineState(engine.value, registered.value) : 'unknown')
+const registrationLabels = { absent: 'Не зарегистрирован', ok: 'Зарегистрирован', stale: 'Требуется обновить адрес', unknown: 'Не удалось проверить регистрацию' }
+const jobLabels = { queued: 'В очереди', requesting: 'Запрос модели', callback: 'Доставка ответа', delivered: 'Доставлен', failed: 'Ошибка доставки' }
 const providerOptions = Object.entries(PROVIDER_PRESETS).map(([value, item]) => ({ value, label: item.name }))
 
 const connection = reactive({ id: '', name: 'DeepSeek', provider: 'deepseek' as ProviderKind, baseUrl: '', key: '' })
@@ -66,9 +86,39 @@ async function load() {
     b24.getOrThrow().parent.setTitle('AI Connect — настройки')
     state.value = await api.get<ProductSettingsView>('/api/settings', 5000)
     editModel()
+    await loadEngine()
   } catch (e) {
     error.value = e instanceof ApiError && e.status === 403 ? 'Настройки доступны только администратору.' : 'Не удалось загрузить настройки. Проверьте установку приложения.'
   } finally { loading.value = false }
+}
+
+async function loadEngine() {
+  registrationError.value = ''
+  registrationKnown.value = false
+  try {
+    const result = await api.get<{ engine: SpyEngine, jobs: ProductJobSummary[] }>('/api/settings/engine', 5000)
+    engine.value = result.engine
+    jobs.value = result.jobs
+    registered.value = parseEngineList(await b24.call('ai.engine.list'))
+    registrationKnown.value = true
+  } catch {
+    registrationError.value = 'Не удалось получить состояние регистрации движка.'
+  }
+}
+
+async function changeRegistration(register: boolean) {
+  if (busy.value || !engine.value || !registrationKnown.value) return
+  busy.value = true
+  registrationError.value = ''
+  try {
+    const plan = register ? registerPlan([engine.value], registered.value) : unregisterPlan([engine.value], registered.value)
+    for (const call of plan) await b24.call(call.method, call.params)
+    await loadEngine()
+  } catch {
+    registrationError.value = 'Битрикс24 отклонил изменение регистрации. Обновите состояние и повторите.'
+  } finally {
+    busy.value = false
+  }
 }
 
 async function change(body: Record<string, unknown>, message: string): Promise<boolean> {
@@ -457,12 +507,67 @@ onMounted(load)
                     :value="item.id"
                   >{{ item.name }}</option></select></label>
                   <p class="mt-3 text-sm text-(--ui-color-base-2)">
-                    Регистрация рабочего движка и маршрутизация запросов BitrixGPT появятся на следующих этапах.
+                    Зарегистрируйте движок, затем выберите «AI Connect — текст» в штатных настройках BitrixGPT.
                   </p>
+                  <div class="mt-4 space-y-3">
+                    <p>{{ registrationLabels[registrationState] }}</p>
+                    <B24Alert
+                      v-if="registrationError"
+                      color="air-primary-alert"
+                      :title="registrationError"
+                    />
+                    <div class="flex flex-wrap gap-2">
+                      <B24Button
+                        label="Зарегистрировать движок"
+                        color="air-primary"
+                        :disabled="busy || !registrationKnown || !state.defaultTextModelId || registrationState === 'ok'"
+                        @click="changeRegistration(true)"
+                      />
+                      <B24Button
+                        label="Отключить движок"
+                        color="air-secondary"
+                        :disabled="busy || !registrationKnown || registrationState === 'absent'"
+                        @click="changeRegistration(false)"
+                      />
+                      <B24Button
+                        label="Обновить"
+                        color="air-secondary"
+                        :disabled="busy"
+                        @click="loadEngine"
+                      />
+                    </div>
+                  </div>
                 </B24Card>
               </template>
 
               <template v-else>
+                <B24Card>
+                  <div class="flex items-center justify-between gap-2">
+                    <h2 class="font-semibold">
+                      Запросы BitrixGPT
+                    </h2>
+                    <B24Button
+                      label="Обновить"
+                      color="air-secondary"
+                      :disabled="busy"
+                      @click="loadEngine"
+                    />
+                  </div>
+                  <p
+                    v-if="!jobs.length"
+                    class="mt-3 text-sm"
+                  >
+                    Запросов пока нет.
+                  </p>
+                  <div
+                    v-for="job in jobs"
+                    :key="job.id"
+                    class="mt-3 border-b border-(--ui-color-base-5) pb-2 text-sm"
+                  >
+                    <p>{{ new Date(job.createdAt).toLocaleString() }} · {{ jobLabels[job.state] }}{{ job.outcome === 'error' ? ' (ошибка модели)' : '' }}</p>
+                    <p>{{ job.model ?? 'Модель ещё не выбрана' }} · model: {{ job.modelAttempts }} · callback: {{ job.callbackAttempts }} · HTTP {{ job.status || '—' }}</p>
+                  </div>
+                </B24Card>
                 <B24Card>
                   <h2 class="font-semibold mb-3">
                     Последние проверки моделей

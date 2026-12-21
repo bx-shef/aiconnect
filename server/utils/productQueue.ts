@@ -1,0 +1,237 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { decryptSecret, encryptSecret } from './secretCrypto'
+import { getPortal, productJobsKey, productSettingsKey, type KeyValue } from './tokenStore'
+import { withKeyLock } from './keyLock'
+import { checkCallbackUrl } from './spy'
+import { completeTextModel, SettingsError } from './productProvider'
+import { resolveTextModel } from './productSettings'
+import { Shield } from './privacy/shield'
+
+type JobState = 'queued' | 'requesting' | 'callback' | 'delivered' | 'failed'
+type ResultBody = { result: string } | { message: string, code: number, api_request_completed: boolean }
+
+interface RequestInput {
+  prompt: string
+  role: string
+  json: boolean
+  maxTokens: number
+  callbackUrl: string
+  errorCallbackUrl: string
+}
+
+interface CallbackInput {
+  url: string
+  body: ResultBody
+}
+
+interface Job {
+  id: string
+  dedupKey: string
+  state: JobState
+  createdAt: number
+  expiresAt: number
+  nextAt: number
+  modelAttempts: number
+  callbackAttempts: number
+  payload?: string
+  model?: string
+  status?: number
+  outcome?: 'success' | 'error'
+}
+
+const MAX_ACTIVE = 32
+const MAX_RETAINED = 2048
+const MAX_PROMPT_BYTES = 128 * 1024
+const MAX_TTL = 86400
+
+const terminal = (job: Job) => job.state === 'delivered' || job.state === 'failed'
+const open = <T>(blob: string): T => JSON.parse(decryptSecret(blob)) as T
+const seal = (value: unknown): string => encryptSecret(JSON.stringify(value))
+
+async function readJobs(kv: KeyValue, memberId: string): Promise<Job[]> {
+  const stored = await kv.getItem(productJobsKey(memberId))
+  if (stored === null || stored === undefined) return []
+  if (!Array.isArray(stored)) throw new Error('Invalid product queue')
+  return structuredClone(stored as Job[])
+}
+
+function validCallback(raw: unknown, domain: string): string {
+  const verdict = checkCallbackUrl(raw, domain)
+  if (!verdict.ok || !verdict.samePortal) throw new SettingsError(400, 'Invalid callback URL')
+  return verdict.url
+}
+
+function readRequest(raw: string, domain: string): { input: RequestInput, ttl: number } {
+  if (Buffer.byteLength(raw) > MAX_PROMPT_BYTES) throw new SettingsError(413, 'Text request is too large')
+  let body: Record<string, unknown>
+  try {
+    body = JSON.parse(raw)
+  } catch {
+    throw new SettingsError(400, 'JSON object expected')
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.prompt !== 'string' || !body.prompt.trim()) {
+    throw new SettingsError(400, 'Prompt is required')
+  }
+  const format = body.response_format ?? 'default'
+  if (!['default', 'text', 'html', 'json', 'json_object'].includes(String(format))) {
+    throw new SettingsError(400, 'Unsupported response format')
+  }
+  const number = Number(body.max_tokens)
+  const ttl = Number(body.ttl)
+  return {
+    input: {
+      prompt: body.prompt,
+      role: typeof body.payload_role === 'string' ? body.payload_role : '',
+      json: format === 'json' || format === 'json_object',
+      maxTokens: Number.isInteger(number) && number > 0 ? Math.min(number, 8192) : 2048,
+      callbackUrl: validCallback(body.callbackUrl, domain),
+      errorCallbackUrl: validCallback(body.errorCallbackUrl, domain)
+    },
+    ttl: Number.isInteger(ttl) && ttl > 0 ? Math.min(ttl, MAX_TTL) : 300
+  }
+}
+
+/** Only a durable, tenant-scoped queue entry permits returning HTTP 202. */
+export async function enqueueTextRequest(kv: KeyValue, memberId: string, raw: string, now = Date.now()): Promise<string> {
+  let id = ''
+  await withKeyLock(productSettingsKey(memberId), async () => {
+    const portal = await getPortal(kv, memberId)
+    if (!portal) throw new SettingsError(404, 'Portal not installed')
+    const { input, ttl } = readRequest(raw, portal.domain)
+    const dedupKey = createHash('sha256').update(input.callbackUrl).digest('hex')
+    const jobs = (await readJobs(kv, memberId)).filter(job => job.expiresAt > now)
+    const existing = jobs.find(job => job.dedupKey === dedupKey)
+    if (existing) {
+      id = existing.id
+      return
+    }
+    if (jobs.length >= MAX_RETAINED || jobs.filter(job => !terminal(job)).length >= MAX_ACTIVE) {
+      throw new SettingsError(429, 'Text queue full')
+    }
+    id = randomUUID()
+    jobs.push({
+      id, dedupKey, state: 'queued', createdAt: now, expiresAt: now + ttl * 1000, nextAt: now,
+      modelAttempts: 0, callbackAttempts: 0, payload: seal(input)
+    })
+    await kv.setItem(productJobsKey(memberId), jobs)
+  })
+  return id
+}
+
+export async function productJobSummary(kv: KeyValue, memberId: string) {
+  return (await readJobs(kv, memberId)).slice(-20).reverse().map(job => ({
+    id: job.id, state: job.state, createdAt: job.createdAt, model: job.model,
+    modelAttempts: job.modelAttempts, callbackAttempts: job.callbackAttempts, status: job.status,
+    outcome: job.outcome
+  }))
+}
+
+async function updateJob(kv: KeyValue, memberId: string, id: string, change: (job: Job) => void): Promise<boolean> {
+  let saved = false
+  await withKeyLock(productSettingsKey(memberId), async () => {
+    if (!await getPortal(kv, memberId)) return
+    const jobs = await readJobs(kv, memberId)
+    const job = jobs.find(item => item.id === id)
+    if (!job || job.expiresAt <= Date.now()) return
+    change(job)
+    await kv.setItem(productJobsKey(memberId), jobs)
+    saved = true
+  })
+  return saved
+}
+
+async function nextJob(kv: KeyValue, memberId: string, now: number): Promise<Job | undefined> {
+  let next: Job | undefined
+  await withKeyLock(productSettingsKey(memberId), async () => {
+    if (!await getPortal(kv, memberId)) return
+    const jobs = await readJobs(kv, memberId)
+    const retained = jobs.filter(job => job.expiresAt > now)
+    if (retained.length < jobs.length) {
+      if (retained.length) await kv.setItem(productJobsKey(memberId), retained)
+      else await kv.removeItem(productJobsKey(memberId))
+    }
+    next = retained.find(job => !terminal(job) && job.nextAt <= now)
+  })
+  return next
+}
+
+const failure = (input: RequestInput, providerCalled = false): CallbackInput => ({
+  url: input.errorCallbackUrl,
+  body: { message: 'AI Connect: не удалось получить ответ модели', code: 503, api_request_completed: providerCalled }
+})
+
+function prepareCallback(job: Job, result: CallbackInput): void {
+  job.state = 'callback'
+  job.outcome = 'result' in result.body ? 'success' : 'error'
+  job.payload = seal(result)
+  job.nextAt = Date.now()
+}
+
+/** Process one portal serially. Restarted provider calls are never silently charged twice. */
+export async function processTextJob(kv: KeyValue, memberId: string, send = fetch, now = Date.now()): Promise<void> {
+  await withKeyLock(`productWorker:${memberId}`, async () => {
+    const portal = await getPortal(kv, memberId)
+    if (!portal) return
+    const job = await nextJob(kv, memberId, now)
+    if (!job) return
+    if (job.state === 'queued' || job.state === 'requesting') {
+      const input = open<RequestInput>(job.payload!)
+      if (job.state === 'requesting') {
+        await updateJob(kv, memberId, job.id, item => prepareCallback(item, failure(input, true)))
+        return
+      }
+      if (!await updateJob(kv, memberId, job.id, (item) => {
+        item.state = 'requesting'
+        item.modelAttempts++
+      })) return
+      let callback = failure(input)
+      try {
+        const model = await resolveTextModel(kv, memberId)
+        if (!await updateJob(kv, memberId, job.id, (item) => {
+          item.model = model.model
+        })) return
+        const shield = new Shield()
+        const messages = shield.mask([
+          ...(input.role ? [{ role: 'system', content: input.role }] : []),
+          { role: 'user', content: input.prompt }
+        ])
+        callback = failure(input, true)
+        const answer = await completeTextModel({
+          kind: model.provider, model: model.model, key: model.key, baseUrl: model.baseUrl,
+          messages, maxTokens: input.maxTokens, json: input.json
+        }, send)
+        callback = { url: input.callbackUrl, body: { result: shield.restore(answer).split(model.key).join('[скрыто]') } }
+      } catch (error) {
+        if (error instanceof SettingsError && error.status === 429 && job.modelAttempts < 1) {
+          await updateJob(kv, memberId, job.id, (item) => {
+            item.state = 'queued'
+            item.nextAt = now + 5000
+          })
+          return
+        }
+      }
+      await updateJob(kv, memberId, job.id, item => prepareCallback(item, callback))
+      return
+    }
+
+    const callback = open<CallbackInput>(job.payload!)
+    let status = 0
+    try {
+      const url = validCallback(callback.url, portal.domain)
+      const response = await send(url, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(callback.body)
+      })
+      status = response.status
+      await response.body?.cancel().catch(() => {})
+    } catch { /* retryable network failure */ }
+    await updateJob(kv, memberId, job.id, (item) => {
+      item.callbackAttempts++
+      item.status = status
+      if (status >= 200 && status < 300) item.state = 'delivered'
+      else if (item.callbackAttempts >= 3 || (status >= 400 && status < 500 && status !== 429)) item.state = 'failed'
+      else item.nextAt = now + 5000 * item.callbackAttempts
+      if (terminal(item)) delete item.payload
+    })
+  })
+}
