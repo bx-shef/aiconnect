@@ -4,6 +4,7 @@ import { decryptSecret, encryptSecret } from './secretCrypto'
 import { getPortal, productSettingsKey, type KeyValue } from './tokenStore'
 import { withKeyLock } from './keyLock'
 import { providerBaseUrl, SettingsError, testTextModel } from './productProvider'
+import { TEXT_SCENARIOS, type TextScenario, type TextRoutes } from '#shared/productScenarios'
 
 interface StoredConnection extends Omit<ConnectionView, 'hasKey'> {
   keyEnc: string
@@ -20,6 +21,7 @@ interface SettingsRecord {
   connections: StoredConnection[]
   models: StoredModel[]
   defaultTextModelId: string | null
+  textRoutes?: TextRoutes
 }
 
 async function readSettings(kv: KeyValue, memberId: string): Promise<SettingsRecord> {
@@ -36,7 +38,8 @@ function view(record: SettingsRecord): ProductSettingsView {
   return {
     connections: record.connections.map(({ id, name, provider, baseUrl, keyEnc }) => ({ id, name, provider, baseUrl, hasKey: Boolean(keyEnc) })),
     models: record.models.map(({ id, connectionId, name, model, test }) => ({ id, connectionId, name, model, test })),
-    defaultTextModelId: record.defaultTextModelId
+    defaultTextModelId: record.defaultTextModelId,
+    textRoutes: record.textRoutes ?? {}
   }
 }
 
@@ -50,10 +53,11 @@ export async function getProductSettings(kv: KeyValue, memberId: string): Promis
 }
 
 /** Server-side only. Resolve the active default text model to its approved endpoint and key. */
-export async function resolveTextModel(kv: KeyValue, memberId: string) {
+export async function resolveTextModel(kv: KeyValue, memberId: string, scenario?: TextScenario) {
   await ensureInstalled(kv, memberId)
   const record = await readSettings(kv, memberId)
-  const model = record.models.find(item => item.id === record.defaultTextModelId)
+  const selected = scenario ? record.textRoutes?.[scenario] ?? record.defaultTextModelId : record.defaultTextModelId
+  const model = record.models.find(item => item.id === selected)
   if (!model) throw new SettingsError(409, 'Выберите текстовую модель в настройках AI Connect.')
   const connection = find(record.connections, model.connectionId, 'Подключение')
   return {
@@ -151,11 +155,22 @@ export async function changeProductSettings(kv: KeyValue, memberId: string, raw:
         const model = find(record.models, text(body.id, 'ID', 80), 'Модель')
         record.models = record.models.filter(item => item.id !== model.id)
         if (record.defaultTextModelId === model.id) record.defaultTextModelId = null
+        record.textRoutes = Object.fromEntries(Object.entries(record.textRoutes ?? {}).filter(([, modelId]) => modelId !== model.id))
         break
       }
       case 'setDefaultModel':
         record.defaultTextModelId = body.id === null ? null : find(record.models, text(body.id, 'ID', 80), 'Модель').id
         break
+      case 'setScenarioModel': {
+        const scenario = text(body.scenario, 'Сценарий', 40)
+        if (!Object.hasOwn(TEXT_SCENARIOS, scenario)) throw new SettingsError(400, 'Неизвестный сценарий.')
+        if (body.id === null) record.textRoutes = Object.fromEntries(Object.entries(record.textRoutes ?? {}).filter(([key]) => key !== scenario))
+        else {
+          const routes = record.textRoutes ??= {}
+          routes[scenario as TextScenario] = find(record.models, text(body.id, 'ID', 80), 'Модель').id
+        }
+        break
+      }
       default: throw new SettingsError(400, 'Неизвестное действие.')
     }
     await kv.setItem(key, record)

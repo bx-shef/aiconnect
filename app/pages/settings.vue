@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { PROVIDER_PRESETS, productModeEnabled, type ConnectionView, type ModelView, type ModelTest, type ProductSettingsView, type ProviderKind } from '#shared/productSettings'
 import { engineState, parseEngineList, registerPlan, unregisterPlan, type EngineRecord, type SpyEngine } from '~/utils/spy'
+import { TEXT_SCENARIOS, type TextScenario } from '#shared/productScenarios'
 
 interface ProductJobSummary {
   id: string
@@ -11,6 +12,7 @@ interface ProductJobSummary {
   callbackAttempts: number
   status?: number
   outcome?: 'success' | 'error'
+  scenario?: TextScenario
 }
 
 const sections = [
@@ -506,6 +508,28 @@ onMounted(load)
                     :key="item.id"
                     :value="item.id"
                   >{{ item.name }}</option></select></label>
+                  <div class="mt-5 grid gap-4 sm:grid-cols-2">
+                    <label
+                      v-for="(label, scenario) in TEXT_SCENARIOS"
+                      :key="scenario"
+                      class="block space-y-1"
+                    >
+                      <span>{{ label }}</span>
+                      <select
+                        :value="state.textRoutes?.[scenario] ?? ''"
+                        :disabled="busy"
+                        class="w-full rounded-md border border-(--ui-color-base-4) bg-transparent px-3 py-2"
+                        @change="change({ action: 'setScenarioModel', scenario, id: ($event.target as HTMLSelectElement).value || null }, 'Модель сценария сохранена.')"
+                      >
+                        <option value="">Модель по умолчанию</option>
+                        <option
+                          v-for="item in state.models"
+                          :key="item.id"
+                          :value="item.id"
+                        >{{ item.name }}</option>
+                      </select>
+                    </label>
+                  </div>
                   <p class="mt-3 text-sm text-(--ui-color-base-2)">
                     Зарегистрируйте движок, затем выберите «AI Connect — текст» в штатных настройках BitrixGPT.
                   </p>
@@ -565,7 +589,7 @@ onMounted(load)
                     class="mt-3 border-b border-(--ui-color-base-5) pb-2 text-sm"
                   >
                     <p>{{ new Date(job.createdAt).toLocaleString() }} · {{ jobLabels[job.state] }}{{ job.outcome === 'error' ? ' (ошибка модели)' : '' }}</p>
-                    <p>{{ job.model ?? 'Модель ещё не выбрана' }} · model: {{ job.modelAttempts }} · callback: {{ job.callbackAttempts }} · HTTP {{ job.status || '—' }}</p>
+                    <p>{{ job.scenario ? TEXT_SCENARIOS[job.scenario] : 'Текст' }} · {{ job.model ?? 'Модель ещё не выбрана' }} · model: {{ job.modelAttempts }} · callback: {{ job.callbackAttempts }} · HTTP {{ job.status || '—' }}</p>
                   </div>
                 </B24Card>
                 <B24Card>

@@ -6,6 +6,8 @@ import { checkCallbackUrl } from './spy'
 import { completeTextModel, SettingsError } from './productProvider'
 import { resolveTextModel } from './productSettings'
 import { Shield } from './privacy/shield'
+import { SCENARIO_PROMPTS, scenarioPrompt, type ScenarioPrompt, type TextScenario } from '#shared/productScenarios'
+import { scenarioConstraints, validateScenarioResult } from './productScenarioResult'
 
 type JobState = 'queued' | 'requesting' | 'callback' | 'delivered' | 'failed'
 type ResultBody = { result: string } | { message: string, code: number, api_request_completed: boolean }
@@ -17,6 +19,8 @@ interface RequestInput {
   maxTokens: number
   callbackUrl: string
   errorCallbackUrl: string
+  promptCode?: ScenarioPrompt
+  constraints?: ReturnType<typeof scenarioConstraints>
 }
 
 interface CallbackInput {
@@ -37,6 +41,7 @@ interface Job {
   model?: string
   status?: number
   outcome?: 'success' | 'error'
+  scenario?: TextScenario
 }
 
 const MAX_ACTIVE = 32
@@ -78,14 +83,17 @@ function readRequest(raw: string, domain: string): { input: RequestInput, ttl: n
   }
   const number = Number(body.max_tokens)
   const ttl = Number(body.ttl)
+  const promptCode = scenarioPrompt(body.payload_raw, body.payload_provider)
   return {
     input: {
       prompt: body.prompt,
       role: typeof body.payload_role === 'string' ? body.payload_role : '',
-      json: format === 'json' || format === 'json_object',
+      json: format === 'json' || format === 'json_object' || Boolean(promptCode && SCENARIO_PROMPTS[promptCode].json),
       maxTokens: Number.isInteger(number) && number > 0 ? Math.min(number, 8192) : 2048,
       callbackUrl: validCallback(body.callbackUrl, domain),
-      errorCallbackUrl: validCallback(body.errorCallbackUrl, domain)
+      errorCallbackUrl: validCallback(body.errorCallbackUrl, domain),
+      promptCode,
+      constraints: scenarioConstraints(promptCode, body.payload_markers)
     },
     ttl: Number.isInteger(ttl) && ttl > 0 ? Math.min(ttl, MAX_TTL) : 300
   }
@@ -111,7 +119,8 @@ export async function enqueueTextRequest(kv: KeyValue, memberId: string, raw: st
     id = randomUUID()
     jobs.push({
       id, dedupKey, state: 'queued', createdAt: now, expiresAt: now + ttl * 1000, nextAt: now,
-      modelAttempts: 0, callbackAttempts: 0, payload: seal(input)
+      modelAttempts: 0, callbackAttempts: 0, payload: seal(input),
+      scenario: input.promptCode ? SCENARIO_PROMPTS[input.promptCode].scenario : undefined
     })
     await kv.setItem(productJobsKey(memberId), jobs)
   })
@@ -122,7 +131,7 @@ export async function productJobSummary(kv: KeyValue, memberId: string) {
   return (await readJobs(kv, memberId)).slice(-20).reverse().map(job => ({
     id: job.id, state: job.state, createdAt: job.createdAt, model: job.model,
     modelAttempts: job.modelAttempts, callbackAttempts: job.callbackAttempts, status: job.status,
-    outcome: job.outcome
+    outcome: job.outcome, scenario: job.scenario
   }))
 }
 
@@ -186,7 +195,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
       })) return
       let callback = failure(input)
       try {
-        const model = await resolveTextModel(kv, memberId)
+        const model = await resolveTextModel(kv, memberId, job.scenario)
         if (!await updateJob(kv, memberId, job.id, (item) => {
           item.model = model.model
         })) return
@@ -200,7 +209,8 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
           kind: model.provider, model: model.model, key: model.key, baseUrl: model.baseUrl,
           messages, maxTokens: input.maxTokens, json: input.json
         }, send)
-        callback = { url: input.callbackUrl, body: { result: shield.restore(answer).split(model.key).join('[скрыто]') } }
+        const restored = shield.restore(answer).split(model.key).join('[скрыто]')
+        callback = { url: input.callbackUrl, body: { result: validateScenarioResult(input.promptCode, restored, input.constraints) } }
       } catch (error) {
         if (error instanceof SettingsError && error.status === 429 && job.modelAttempts < 1) {
           await updateJob(kv, memberId, job.id, (item) => {

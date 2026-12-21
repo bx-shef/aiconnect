@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { changeProductSettings } from '../../server/utils/productSettings'
+import { changeProductSettings, getProductSettings } from '../../server/utils/productSettings'
 import { enqueueTextRequest, processTextJob, productJobSummary } from '../../server/utils/productQueue'
 import { productJobsKey, removePortal, saveInstall, type KeyValue } from '../../server/utils/tokenStore'
 
@@ -128,5 +128,45 @@ describe('durable product queue', () => {
     await processTextJob(kv, 'one', send, Date.now() + 1000)
     expect(send).toHaveBeenCalledTimes(1)
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'delivered', modelAttempts: 1, outcome: 'error' })
+  })
+
+  it('routes only confirmed prompt codes to the saved scenario model and falls back for ordinary text', async () => {
+    const own = await getProductSettings(kv, 'one')
+    const updated = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'Pro', model: 'deepseek-v4-pro', connectionId: own.connections[0]!.id })
+    await changeProductSettings(kv, 'one', { action: 'setScenarioModel', scenario: 'flows', id: updated.models[1]!.id })
+    const chosen: string[] = []
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) {
+        const input = JSON.parse(String(init.body))
+        chosen.push(input.model)
+        const content = input.model === 'deepseek-v4-pro'
+          ? JSON.stringify({ positive_highlights: ['Все задачи завершены'], advices: [] })
+          : 'Обычный текст'
+        return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] })
+      }
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'flows_recommendations' }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'text', payload_raw: 'flows_recommendations', callbackUrl: callback + '2' }))
+    await processTextJob(kv, 'one', send)
+    expect(chosen).toEqual(['deepseek-v4-pro', 'deepseek-flash'])
+    expect((await productJobSummary(kv, 'one')).some(job => job.scenario === 'flows' && job.model === 'deepseek-v4-pro')).toBe(true)
+    await changeProductSettings(kv, 'one', { action: 'deleteModel', id: updated.models[1]!.id })
+    expect((await getProductSettings(kv, 'one')).textRoutes).toEqual({})
+  })
+
+  it('sends an error callback when a structured scenario result has the wrong shape', async () => {
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) return Response.json({ choices: [{ message: { content: '{"text":"Generic answer"}' }, finish_reason: 'stop' }] })
+      expect(url).toBe(errorCallback)
+      expect(JSON.parse(String(init.body))).toMatchObject({ api_request_completed: true })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'landing_ai_site_moderation' }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered' })
   })
 })
