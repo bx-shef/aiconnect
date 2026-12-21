@@ -68,6 +68,22 @@ describe('tenant product settings', () => {
     await expect(getProductSettings(kv, 'one')).rejects.toMatchObject({ status: 409 })
   })
 
+  it('keeps file extraction as a separate diagnostic connection and does not persist the file contents', async () => {
+    vi.stubEnv('AICONNECT_STAND_EXTRACT_URL', 'https://extract.example.test/secret/v1')
+    const { model } = await configure()
+    const connected = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Files', provider: 'standExtract', key: 'test-extract-key' })
+    const settings = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'File extract', model: 'file-extract', connectionId: connected.connections[1]!.id })
+    const fileModel = settings.models.find(item => item.category === 'file')!
+    expect(settings.defaultTextModelId).toBe(model.id)
+    expect(settings.defaultAudioModelId).toBeNull()
+    expect(JSON.stringify(settings)).not.toContain('extract.example.test')
+    const send = vi.fn(async () => Response.json({ text: 'Synthetic extracted file content' })) as unknown as typeof fetch
+    const result = await checkProductModel(kv, 'one', { id: fileModel.id, file: Buffer.from('synthetic file').toString('base64'), extension: 'txt' }, send)
+    expect(result.test.message).toContain('Synthetic extracted file content')
+    expect(JSON.stringify(data.get(productSettingsKey('one')))).not.toContain('Synthetic extracted file content')
+    await expect(changeProductSettings(kv, 'one', { action: 'setAudioModel', id: fileModel.id })).rejects.toMatchObject({ status: 400 })
+  })
+
   it('keeps the installation available for retry if settings cleanup fails', async () => {
     await configure()
     const failing: KeyValue = {

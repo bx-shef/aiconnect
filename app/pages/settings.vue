@@ -189,7 +189,7 @@ async function testModel(item: ModelView, file?: File) {
     let audio: string | undefined
     let extension: string | undefined
     if (file) {
-      if (file.size > 320 * 1024) throw new Error('Выберите короткую запись до 320 КБ.')
+      if (file.size > 320 * 1024) throw new Error('Выберите тестовый файл до 320 КБ.')
       audio = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader()
         reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '')
@@ -198,7 +198,9 @@ async function testModel(item: ModelView, file?: File) {
       })
       extension = file.name.split('.').pop() ?? ''
     }
-    const result = await api.post<{ test: ModelTest, settings: ProductSettingsView }>('/api/settings/test', { id: item.id, audio, extension })
+    const result = await api.post<{ test: ModelTest, settings: ProductSettingsView }>('/api/settings/test', {
+      id: item.id, ...(item.category === 'file' ? { file: audio } : { audio }), extension
+    })
     state.value = result.settings
     lastTest.value = result.test
   } catch (e) {
@@ -209,7 +211,7 @@ async function testModel(item: ModelView, file?: File) {
   }
 }
 
-function selectAudioTest(item: ModelView, event: Event) {
+function selectSampleTest(item: ModelView, event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   if (file) void testModel(item, file)
@@ -429,10 +431,16 @@ onMounted(load)
                       <p class="text-sm">
                         {{ item.id === state.defaultTextModelId ? 'Модель текста по умолчанию · ' : '' }}{{ item.id === state.defaultAudioModelId ? 'Модель речи по умолчанию · ' : '' }}{{ item.test ? (item.test.ok ? 'Проверена' : 'Ошибка проверки') : 'Не проверена' }}
                       </p>
+                      <p
+                        v-if="item.category === 'file'"
+                        class="text-sm text-(--ui-color-base-2)"
+                      >
+                        Разбор документов, OCR и описание изображений можно проверить отдельно. Сценарий BitrixGPT пока не подтверждён.
+                      </p>
                     </div>
                     <div class="flex flex-wrap gap-2">
                       <B24Button
-                        v-if="item.category !== 'audio'"
+                        v-if="item.category === 'text'"
                         color="air-primary"
                         label="Проверить модель"
                         :loading="testingId === item.id"
@@ -444,12 +452,12 @@ onMounted(load)
                         v-else
                         class="block text-sm"
                       >
-                        Проверить короткой аудиозаписью
+                        {{ item.category === 'file' ? 'Проверить документом или изображением' : 'Проверить короткой аудиозаписью' }}
                         <input
                           type="file"
-                          accept="audio/*,.mp3,.m4a,.wav,.ogg,.webm"
+                          :accept="item.category === 'file' ? '.txt,.csv,.tsv,.pdf,.doc,.docx,.odt,.rtf,.xls,.xlsx,.ods,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp' : 'audio/*,.mp3,.m4a,.wav,.ogg,.webm'"
                           :disabled="busy"
-                          @change="selectAudioTest(item, $event)"
+                          @change="selectSampleTest(item, $event)"
                         >
                       </label>
                       <B24Button
@@ -519,7 +527,7 @@ onMounted(load)
                       data-testid="model-name"
                     /></label>
                     <p class="text-sm text-(--ui-color-base-2)">
-                      Проверка отправляет небольшой реальный текстовый запрос и может расходовать лимит модели.
+                      Проверка отправляет тестовый запрос провайдеру. Для аудио и файлов можно выбрать контрольный образец.
                     </p>
                     <div class="flex gap-2">
                       <B24Button

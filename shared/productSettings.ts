@@ -4,14 +4,17 @@ export const PROVIDER_PRESETS = {
   deepseek: { name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-flash', 'deepseek-v4-pro'] },
   openai: { name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', models: ['gpt-5.4-mini', 'gpt-5.4-nano'] },
   standAsr: { name: 'Распознавание речи (ASR)', baseUrl: '', models: ['large-v3-turbo'] },
+  standExtract: { name: 'Файлы, OCR и зрение', baseUrl: '', models: ['file-extract'] },
   custom: { name: 'Свой OpenAI-совместимый сервер', baseUrl: '', models: [] }
 } as const
 
 export type ProviderKind = keyof typeof PROVIDER_PRESETS
-export type ModelCategory = 'text' | 'audio'
+export type ModelCategory = 'text' | 'audio' | 'file'
 
 export function modelCategory(provider: ProviderKind): ModelCategory {
-  return provider === 'standAsr' ? 'audio' : 'text'
+  if (provider === 'standAsr') return 'audio'
+  if (provider === 'standExtract') return 'file'
+  return 'text'
 }
 
 export interface ConnectionView {

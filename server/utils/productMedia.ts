@@ -1,7 +1,7 @@
 import { SettingsError, readSmallJson } from './productProvider'
 
 export const MAX_AUDIO_BYTES = 25 * 1024 * 1024
-export const MODEL_TEST_AUDIO_BYTES = 320 * 1024
+export const MODEL_TEST_SAMPLE_BYTES = 320 * 1024
 const FORMATS: Record<string, string> = {
   mp3: 'audio/mpeg', mp4: 'audio/mp4', m4a: 'audio/mp4', wav: 'audio/wav',
   ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', webm: 'audio/webm',
@@ -15,14 +15,36 @@ export interface AudioFile {
 }
 
 /** Endpoint supplied by the operator; may contain a stand access token in its path. */
-export function standAsrUrl(): string {
+function operatorMediaUrl(value: string | undefined, errorMessage: string): string {
   try {
-    const url = new URL(process.env.AICONNECT_STAND_ASR_URL ?? '')
+    const url = new URL(value ?? '')
     if (url.protocol === 'https:' && !url.username && !url.password && !url.hash && !url.search && (!url.port || url.port === '443')) {
       return url.toString().replace(/\/+$/, '')
     }
   } catch { /* generic configuration error below */ }
-  throw new SettingsError(503, 'Сервер распознавания речи не настроен.')
+  throw new SettingsError(503, errorMessage)
+}
+
+export function standAsrUrl(): string {
+  return operatorMediaUrl(process.env.AICONNECT_STAND_ASR_URL, 'Сервер распознавания речи не настроен.')
+}
+
+export function standExtractUrl(): string {
+  return operatorMediaUrl(process.env.AICONNECT_STAND_EXTRACT_URL, 'Сервер разбора файлов не настроен.')
+}
+
+/** Operator URLs can contain a path capability; suppress accidental echo in diagnostic or ASR results. */
+export function redactMediaSecrets(text: string, key: string, baseUrl: string): string {
+  const publicParts = new Set(['v1', 'v2', 'api', 'models-ai', 'asr', 'extract', 'audio', 'transcriptions'])
+  const secrets = [key, baseUrl]
+  try {
+    for (const part of new URL(baseUrl).pathname.split('/')) {
+      if (!part || publicParts.has(part.toLowerCase())) continue
+      secrets.push(part, decodeURIComponent(part))
+    }
+  } catch { /* the literal URL and key are still removed */ }
+  return [...new Set(secrets.filter(Boolean))].sort((a, b) => b.length - a.length)
+    .reduce((result, secret) => result.split(secret).join('[скрыто]'), text)
 }
 
 export function validateMediaUrl(raw: unknown, portalDomain: string): string {
@@ -139,12 +161,17 @@ export async function downloadAudio(url: string, portalDomain: string, extension
   return checkedAudioFile(recording.bytes, extension, mime || recording.mime)
 }
 
-export function testAudioFile(raw: unknown, extension: unknown): AudioFile {
-  if (typeof raw !== 'string' || typeof extension !== 'string' || raw.length > Math.ceil(MODEL_TEST_AUDIO_BYTES / 3) * 4
-    || !/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) throw new SettingsError(400, 'Выберите короткий аудиофайл до 320 КБ.')
+export function decodeTestSample(raw: unknown): Uint8Array<ArrayBuffer> {
+  if (typeof raw !== 'string' || raw.length > Math.ceil(MODEL_TEST_SAMPLE_BYTES / 3) * 4
+    || !/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) throw new SettingsError(400, 'Выберите тестовый файл до 320 КБ.')
   const data = Buffer.from(raw, 'base64')
-  if (!data.length || data.length > MODEL_TEST_AUDIO_BYTES) throw new SettingsError(400, 'Выберите короткий аудиофайл до 320 КБ.')
-  return checkedAudioFile(Uint8Array.from(data), extension, '')
+  if (!data.length || data.length > MODEL_TEST_SAMPLE_BYTES) throw new SettingsError(400, 'Выберите тестовый файл до 320 КБ.')
+  return Uint8Array.from(data)
+}
+
+export function testAudioFile(raw: unknown, extension: unknown): AudioFile {
+  if (typeof extension !== 'string') throw new SettingsError(400, 'Выберите короткий аудиофайл до 320 КБ.')
+  return checkedAudioFile(decodeTestSample(raw), extension, '')
 }
 
 export interface RecognitionResult {
@@ -176,7 +203,7 @@ export async function recognizeAudio(baseUrl: string, key: string, model: string
     throw new SettingsError(response.status, `ASR HTTP ${response.status}`)
   }
   const body = await readSmallJson(response, 4 * 1024 * 1024) as { text?: unknown, language?: unknown, duration?: unknown, segments?: unknown } | null
-  const clean = (value: string) => value.trim().split(key).join('[скрыто]')
+  const clean = (value: string) => redactMediaSecrets(value.trim(), key, baseUrl)
   const segments: RecognitionResult['segments'] = Array.isArray(body?.segments)
     ? body.segments.flatMap((item) => {
         if (!item || typeof item.text !== 'string' || !item.text.trim() || !Number.isFinite(item.start) || !Number.isFinite(item.end)

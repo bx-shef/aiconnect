@@ -5,7 +5,8 @@ import { getPortal, productSettingsKey, type KeyValue } from './tokenStore'
 import { withKeyLock } from './keyLock'
 import { providerBaseUrl, SettingsError, testTextModel } from './productProvider'
 import { TEXT_SCENARIOS, type TextScenario, type TextRoutes } from '#shared/productScenarios'
-import { standAsrUrl, testAudioFile, transcribeAudio } from './productMedia'
+import { standAsrUrl, standExtractUrl, testAudioFile, transcribeAudio } from './productMedia'
+import { extractFile, extractSample } from './productExtract'
 
 interface StoredConnection extends Omit<ConnectionView, 'hasKey'> {
   keyEnc: string
@@ -140,6 +141,7 @@ function saveModel(record: SettingsRecord, body: Record<string, unknown>): void 
   const category = modelCategory(connection.provider)
   const name = text(body.name, 'Название', 100)
   const model = text(body.model, 'Модель', 200)
+  if (connection.provider === 'standExtract' && model !== 'file-extract') throw new SettingsError(400, 'Выберите file-extract.')
   const previous = id ? find(record.models, id, 'Модель') : null
   if (previous && modelCategory(find(record.connections, previous.connectionId, 'Подключение').provider) !== category) {
     throw new SettingsError(409, 'Создайте отдельную модель для другой категории.')
@@ -151,7 +153,7 @@ function saveModel(record: SettingsRecord, body: Record<string, unknown>): void 
   else {
     record.models.push(updated)
     if (category === 'text') record.defaultTextModelId ??= updated.id
-    else record.defaultAudioModelId ??= updated.id
+    else if (category === 'audio') record.defaultAudioModelId ??= updated.id
   }
 }
 
@@ -240,6 +242,15 @@ export async function checkProductModel(kv: KeyValue, memberId: string, raw: unk
     } catch {
       verdict = { ok: false, message: 'Не удалось распознать тестовую запись.' }
     }
+  } else if (connection.provider === 'standExtract') {
+    const sample = extractSample(body.file, body.extension)
+    try {
+      const result = await extractFile(standExtractUrl(), secret, sample, send)
+      const preview = result.description ? `Описание изображения: ${result.description}` : result.text
+      verdict = { ok: true, message: preview.slice(0, 275) + (result.truncated ? ' (результат обрезан)' : '') }
+    } catch {
+      verdict = { ok: false, message: 'Не удалось разобрать тестовый файл.' }
+    }
   } else verdict = await testTextModel(connection.provider, base, secret, model.model, send)
   const test = { ...verdict, at: Date.now() }
   let settings!: ProductSettingsView
@@ -251,7 +262,9 @@ export async function checkProductModel(kv: KeyValue, memberId: string, raw: unk
     if (m.revision !== model.revision || c.id !== connection.id || c.revision !== connection.revision) {
       throw new SettingsError(409, 'Настройки изменились во время проверки. Повторите проверку.')
     }
-    m.test = connection.provider === 'standAsr' && test.ok ? { ...test, message: 'Тестовая запись распознана.' } : test
+    if (test.ok && connection.provider === 'standAsr') m.test = { ...test, message: 'Тестовая запись распознана.' }
+    else if (test.ok && connection.provider === 'standExtract') m.test = { ...test, message: 'Тестовый файл разобран.' }
+    else m.test = test
     await kv.setItem(productSettingsKey(memberId), current)
     settings = view(current)
   })
