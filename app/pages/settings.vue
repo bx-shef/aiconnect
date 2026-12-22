@@ -615,7 +615,7 @@ onMounted(async () => {
                           :model-value="service.baseUrl || 'Не настроен'"
                           readonly
                           aria-label="Адрес API"
-                          class="min-w-0 flex-1 font-mono"
+                          class="w-full min-w-0 basis-full font-mono"
                         />
                         <CopyButton
                           v-if="service.baseUrl && !service.baseUrl.includes('…')"
@@ -758,7 +758,7 @@ onMounted(async () => {
                           v-model="connection.baseUrl"
                           :required="!editedConnection?.hasBaseUrl"
                           :placeholder="editedConnection?.hasBaseUrl ? 'Адрес сохранён; введите новый для замены' : 'https://example.org/v1'"
-                          class="min-w-0 flex-1"
+                          class="min-w-0 flex-1 basis-48"
                           aria-label="Адрес API"
                           data-testid="connection-url"
                         />
