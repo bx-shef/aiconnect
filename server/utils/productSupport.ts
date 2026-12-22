@@ -1,4 +1,6 @@
 import { crc32 } from 'node:zlib'
+import { randomUUID } from 'node:crypto'
+import { discardSupportProof, registerSupportProof } from './supportProof'
 import { productSupportCredentials } from './productLicense'
 import { productJobSummary } from './productQueue'
 import { SettingsError, readSmallJson } from './productProvider'
@@ -42,15 +44,23 @@ export async function sendProductSupport(kv: KeyValue, memberId: string, userId:
   const credentials = await productSupportCredentials(kv, memberId)
   const jobs = await productJobSummary(kv, memberId)
   const version = /^[a-f0-9]{40}$/i.test(process.env.COMMIT_SHA ?? '') ? process.env.COMMIT_SHA!.slice(0, 7) : 'local'
-  const archive = diagnosticZip({ domain: credentials.domain, version, jobs })
-  const response = await fetch('https://license.bx-shef.by/api/v1/support', {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20_000), headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...credentials, module: 'shef.aiconnect', version, versions: { 'shef.aiconnect': version }, summary: body.summary.trim(), idempotency_key: body.requestId,
-      sender: { role: 'admin', id: String(userId) }, archive: archive.toString('base64') })
-  })
-  const result = await readSmallJson(response) as { ticket?: unknown } | null
-  if (!response.ok || typeof result?.ticket !== 'string' || !/^S-[\d-]+$/.test(result.ticket)) {
-    throw new SettingsError(503, 'Сервер поддержки не принял обращение. Свяжитесь с разработчиком.')
+  const archive = diagnosticZip({ domain: credentials.domain, version, jobs: jobs.slice(0, 20) })
+  const hosted = !('key' in credentials)
+  const raw = JSON.stringify({ ...credentials, ...(hosted ? { hosted_nonce: randomUUID() } : {}), module: 'shef.aiconnect', version, versions: { 'shef.aiconnect': version }, summary: body.summary.trim(),
+    idempotency_key: body.requestId, sender: { role: 'admin', id: userId }, archive: archive.toString('base64') })
+  if (hosted && Buffer.byteLength(raw) > 32768) throw new SettingsError(413, 'Обращение слишком большое.')
+  const proof = hosted ? registerSupportProof(raw) : undefined
+  try {
+    const response = await fetch('https://license.bx-shef.by/api/v1/support', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20_000), headers: { 'Content-Type': 'application/json' },
+      body: raw
+    })
+    const result = await readSmallJson(response) as { ticket?: unknown } | null
+    if (!response.ok || typeof result?.ticket !== 'string' || !/^S-[\d-]+$/.test(result.ticket)) {
+      throw new SettingsError(503, 'Сервер поддержки не принял обращение. Свяжитесь с разработчиком.')
+    }
+    return { ticket: result.ticket }
+  } finally {
+    if (proof) discardSupportProof(proof)
   }
-  return { ticket: result.ticket }
 }

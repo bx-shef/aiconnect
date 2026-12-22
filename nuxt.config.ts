@@ -27,7 +27,9 @@ export default defineNuxtConfig({
       // Код приложения в Маркете / локального приложения — нужен pull-событиям и ссылкам.
       b24AppCode: '',
       // Product and research use separate deployment configurations.
-      productMode: false
+      productMode: false,
+      // Published Note article URLs by settings section.
+      noteLinks: '{}'
     }
   },
 

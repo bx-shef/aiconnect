@@ -64,7 +64,7 @@ export interface TextCompletion {
 }
 
 /** A failed completion never exposes upstream response bodies or credentials. */
-export async function completeTextModel(input: TextCompletion, send = fetch): Promise<string> {
+export async function completeTextModel(input: TextCompletion, send = fetch, onUsage?: (tokens: number) => void): Promise<string> {
   const options = input.kind === 'openai'
     ? { max_completion_tokens: input.maxTokens }
     : { max_tokens: input.maxTokens, ...(input.kind === 'deepseek' ? { thinking: { type: 'disabled' } } : {}) }
@@ -85,7 +85,9 @@ export async function completeTextModel(input: TextCompletion, send = fetch): Pr
     await response.body?.cancel().catch(() => {})
     throw new SettingsError(response.status, `Provider HTTP ${response.status}`)
   }
-  const body = await readSmallJson(response, 1024 * 1024) as { choices?: { message?: { content?: unknown }, finish_reason?: string }[] } | null
+  const body = await readSmallJson(response, 1024 * 1024) as { choices?: { message?: { content?: unknown }, finish_reason?: string }[], usage?: { total_tokens?: unknown } } | null
+  const tokens = body?.usage?.total_tokens
+  if (typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens >= 0) onUsage?.(tokens)
   const choice = body?.choices?.[0]
   const answer = choice?.message?.content
   if (typeof answer !== 'string' || !answer.trim() || choice?.finish_reason === 'length') {

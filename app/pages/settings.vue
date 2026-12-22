@@ -17,12 +17,16 @@ interface ProductJobSummary {
   category?: 'text' | 'audio' | 'call'
   trackCount?: number
   trackFallback?: boolean
+  finishedAt?: number
+  totalTokens?: number
 }
 
 const sections = [
-  { id: 'scenarios', label: 'Настройка BitrixGPT', hint: 'Какие AI-сервисы будут выполнять задачи портала' },
-  { id: 'connections', label: 'AI-сервисы и модели', hint: 'Подключите сервис, в котором у вас есть API-ключ, и выберите его модель.' },
+  { id: 'start', label: 'Начало', hint: 'Настройте подключение собственных AI-моделей к порталу.' },
   { id: 'license', label: 'Лицензия', hint: 'Активация AI Connect на этом портале' },
+  { id: 'connections', label: 'AI-сервисы и модели', hint: 'Подключите AI-сервисы и выберите модели.' },
+  { id: 'scenarios', label: 'Операции BitrixGPT', hint: 'Выберите модели для операций AI в Битрикс24.' },
+  { id: 'portal', label: 'Настройки Битрикс24', hint: 'Подключите AI Connect в штатных настройках портала.' },
   { id: 'diagnostics', label: 'Журнал запросов', hint: 'Какие запросы обработаны и вернулся ли ответ в Битрикс24' },
   { id: 'developer', label: 'Разработчикам', hint: 'Исследование реальных запросов BitrixGPT' },
   { id: 'support', label: 'Поддержка', hint: 'Связь с разработчиком AI Connect' }
@@ -34,18 +38,10 @@ const api = useApi()
 const open = ref(false)
 const config = useRuntimeConfig()
 const product = computed(() => productModeEnabled(config.public.productMode))
-const section = ref<Section>(sections.find(item => item.id === route.query.section)?.id ?? (route.query.section === 'models' ? 'connections' : 'scenarios'))
-const router = useRouter()
-async function closeSettings() {
-  if (b24.sliderPlace() === 'aiconnect-settings' || b24.get()?.placement.isSliderMode) {
-    void b24.getOrThrow().parent.closeApplication().catch(() => router.push('/app'))
-    return
-  }
-  await router.push('/app')
-}
+const section = ref<Section>(sections.find(item => item.id === route.query.section)?.id ?? (route.query.section === 'models' ? 'connections' : 'start'))
 const current = computed(() => sections.find(item => item.id === section.value)!)
 const nav = computed(() => sections.map(item => ({
-  label: item.label, description: item.hint, active: item.id === section.value,
+  label: item.label, active: item.id === section.value,
   onSelect: () => {
     section.value = item.id
     open.value = false
@@ -75,9 +71,14 @@ const audioModels = computed(() => state.value?.models.filter(item => item.categ
 const registrationLabels = { absent: 'Не зарегистрирован', ok: 'Зарегистрирован', stale: 'Требуется обновить адрес', unknown: 'Не удалось проверить регистрацию' }
 const jobLabels = { queued: 'В очереди', downloading: 'Загрузка записи', requesting: 'Запрос модели', callback: 'Доставка ответа', delivered: 'Доставлен', failed: 'Ошибка доставки' }
 const providerOptions = Object.entries(PROVIDER_PRESETS).map(([value, item]) => ({ value, label: item.name }))
-const textOptions = computed(() => [{ value: '', label: 'Не выбрана' }, ...textModels.value.map(item => ({ value: item.id, label: item.name }))])
-const scenarioOptions = computed(() => [{ value: '', label: 'Как для обычного текста' }, ...textOptions.value.slice(1)])
-const audioOptions = computed(() => [{ value: '', label: 'Не выбрана' }, ...audioModels.value.map(item => ({ value: item.id, label: item.name }))])
+const textOptions = computed(() => [{ value: 'none', label: 'Не выбрана' }, ...textModels.value.map(item => ({ value: item.id, label: item.name }))])
+const operationGroups: { title: string, scenarios: TextScenario[] }[] = [
+  { title: 'CRM', scenarios: ['crmData', 'crmQuality', 'crmActions'] },
+  { title: 'Потоки и сайты', scenarios: ['flows', 'sites'] },
+  { title: 'Видеовстречи', scenarios: ['meetings'] }
+]
+const scenarioOptions = computed(() => [{ value: 'default', label: 'По умолчанию' + (textModels.value.find(item => item.id === state.value?.defaultTextModelId) ? ' (' + textModels.value.find(item => item.id === state.value?.defaultTextModelId)!.name + ')' : '') }, ...textOptions.value.slice(1)])
+const audioOptions = computed(() => [{ value: 'none', label: 'Не выбрана' }, ...audioModels.value.map(item => ({ value: item.id, label: item.name }))])
 const connectionOptions = computed(() => state.value?.connections.map(item => ({ value: item.id, label: item.name })) ?? [])
 const license = ref<{ mode: string, required: boolean, hasKey: boolean, agreementUrl: string, agreementPending?: string, expiresAt?: number | null }>()
 const licenseKey = ref('')
@@ -142,6 +143,8 @@ function sendSupport() {
   })
 }
 
+const connectionEditor = ref(false)
+const modelEditor = ref(false)
 const connection = reactive({ id: '', name: 'DeepSeek', provider: 'deepseek' as ProviderKind, baseUrl: '', key: '' })
 const model = reactive({ id: '', connectionId: '', name: '', model: '' })
 const editedConnection = computed(() => state.value?.connections.find(item => item.id === connection.id))
@@ -157,10 +160,15 @@ function chooseProvider() {
 }
 
 function editConnection(item?: ConnectionView) {
+  connectionEditor.value = true
+  modelEditor.value = false
   Object.assign(connection, item ? { ...item, key: '' } : { id: '', name: 'DeepSeek', provider: 'deepseek', baseUrl: '', key: '' })
+  void nextTick(() => document.getElementById('connection-editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
 }
 
 function editModel(item?: ModelView) {
+  modelEditor.value = true
+  connectionEditor.value = false
   Object.assign(model, item ?? { id: '', connectionId: state.value?.connections[0]?.id ?? '', name: '', model: '' })
 }
 
@@ -176,7 +184,6 @@ async function load() {
     if (!product.value || !await b24.init()) return
     b24.getOrThrow().parent.setTitle('AI Connect — настройки')
     state.value = await api.get<ProductSettingsView>('/api/settings', 5000)
-    editModel()
     await Promise.all([loadEngine(), loadExtras()])
   } catch (e) {
     error.value = e instanceof ApiError && e.status === 403 ? 'Настройки доступны только администратору.' : 'Не удалось загрузить настройки. Проверьте установку приложения.'
@@ -239,8 +246,9 @@ async function saveConnection() {
   const savedId = connection.id
   if (await change({ action: 'saveConnection', id: connection.id || undefined, name: connection.name, provider: connection.provider, baseUrl: connection.baseUrl, key: connection.key || undefined }, 'Подключение сохранено. Теперь выберите модель.')) {
     const selected = state.value?.connections.find(item => item.id === savedId || !originalIds.has(item.id))
-    editConnection()
-    if (selected) {
+    connectionEditor.value = false
+    connection.key = ''
+    if (selected && (!savedId || !state.value?.models.some(item => item.connectionId === selected.id))) {
       editModel()
       model.connectionId = selected.id
       goToModel()
@@ -249,7 +257,7 @@ async function saveConnection() {
 }
 
 async function saveModel() {
-  if (await change({ action: 'saveModel', id: model.id || undefined, connectionId: model.connectionId, name: model.name || model.model, model: model.model }, 'Модель сохранена. Теперь можно назначить её в настройках BitrixGPT.')) editModel()
+  if (await change({ action: 'saveModel', id: model.id || undefined, connectionId: model.connectionId, name: model.name || model.model, model: model.model }, 'Модель сохранена. Теперь можно назначить её в настройках BitrixGPT.')) modelEditor.value = false
 }
 
 async function removeConnection(item: ConnectionView) {
@@ -306,10 +314,70 @@ function selectSampleTest(item: ModelView, event: Event) {
 }
 
 const configuredModelLabel = (item: ModelView) => item.category === 'audio' ? 'Распознавание речи' : item.category === 'file' ? 'Документы и изображения' : 'Текстовые задачи'
-const connectionName = (id: string) => state.value?.connections.find(item => item.id === id)?.name ?? 'Подключение недоступно'
-const goToModel = () => document.getElementById('model-editor')?.scrollIntoView({ behavior: 'smooth' })
+const goToModel = async () => {
+  await nextTick()
+  document.getElementById('model-editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+function addModel(connectionId: string) {
+  editModel()
+  model.connectionId = connectionId
+  void goToModel()
+}
+async function openPortalSettings() {
+  const frame = b24.getOrThrow()
+  await extraAction(async () => {
+    await frame.slider.openPath(frame.slider.getUrl('/settings/configs/'), 1200)
+    await loadEngine()
+  })
+}
+const nextSection = computed<Section>(() => {
+  if (!license.value || (license.value.required && license.value.mode !== 'active')) return 'license'
+  if (!state.value?.models.some(item => item.category === 'text' && item.test?.ok)) return 'connections'
+  if (!state.value.defaultTextModelId) return 'scenarios'
+  if (registrationState.value !== 'ok') return 'portal'
+  return 'diagnostics'
+})
+const jobFilter = ref('all')
+const journalError = ref('')
+const refreshingJobs = ref(false)
+const jobOptions = [{ value: 'all', label: 'Все запросы' }, { value: 'active', label: 'В обработке' }, { value: 'success', label: 'Доставлены' }, { value: 'error', label: 'Ошибки' }]
+const filteredJobs = computed(() => jobs.value.filter(job => jobFilter.value === 'all'
+  || (jobFilter.value === 'active' && !['failed', 'delivered'].includes(job.state))
+  || (jobFilter.value === 'success' && job.state === 'delivered' && job.outcome === 'success')
+  || (jobFilter.value === 'error' && (job.state === 'failed' || job.outcome === 'error'))))
+async function refreshJobs() {
+  if (busy.value || refreshingJobs.value || !state.value) return
+  refreshingJobs.value = true
+  journalError.value = ''
+  try {
+    const result = await api.get<{ jobs: ProductJobSummary[] }>('/api/settings/engine', 5000)
+    jobs.value = result.jobs
+  } catch {
+    journalError.value = 'Не удалось обновить журнал.'
+  } finally { refreshingJobs.value = false }
+}
+let journalTimer: ReturnType<typeof setInterval> | undefined
+watch(section, (value) => {
+  if (journalTimer) clearInterval(journalTimer)
+  if (value === 'diagnostics') {
+    void refreshJobs()
+    journalTimer = setInterval(() => {
+      void refreshJobs()
+    }, 5000)
+  }
+})
+onUnmounted(() => {
+  if (journalTimer) clearInterval(journalTimer)
+})
 
-onMounted(load)
+onMounted(async () => {
+  await load()
+  if (section.value === 'diagnostics' && !journalTimer) {
+    journalTimer = setInterval(() => {
+      void refreshJobs()
+    }, 5000)
+  }
+})
 </script>
 
 <template>
@@ -331,6 +399,8 @@ onMounted(load)
       <B24DashboardSidebar
         id="settings-nav"
         v-model:open="open"
+        :default-size="240"
+        :resizable="false"
         mode="slideover"
         class="border-e"
       >
@@ -346,6 +416,7 @@ onMounted(load)
             orientation="vertical"
             data-testid="settings-nav"
           />
+          <PortalFooter build-only />
         </template>
       </B24DashboardSidebar>
       <B24DashboardPanel
@@ -353,10 +424,17 @@ onMounted(load)
         :b24ui="{ root: 'min-h-0', body: 'min-h-0' }"
       >
         <template #header>
-          <B24DashboardNavbar :title="current.label" />
+          <B24DashboardNavbar :title="current.label">
+            <template #right>
+              <PortalFooter
+                :section="section"
+                help-only
+              />
+            </template>
+          </B24DashboardNavbar>
         </template>
         <template #body>
-          <div class="max-w-4xl mx-auto p-4 sm:p-6 space-y-4">
+          <div class="w-full min-w-0 p-4 sm:p-6 space-y-4">
             <p class="text-sm text-(--ui-color-base-2)">
               {{ current.hint }}
             </p>
@@ -385,25 +463,65 @@ onMounted(load)
             />
 
             <template v-if="!loading && state">
-              <template v-if="section === 'connections'">
+              <template v-if="section === 'start'">
+                <B24Card class="space-y-4">
+                  <div class="grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <h2 class="font-semibold">
+                        1. Лицензия
+                      </h2><p>{{ license ? licenseLabels[license.mode] : 'Состояние неизвестно' }}</p>
+                    </div>
+                    <div>
+                      <h2 class="font-semibold">
+                        2. AI-сервисы и модели
+                      </h2><p>Подключений: {{ state.connections.length }} · моделей: {{ state.models.length }}</p>
+                    </div>
+                    <div>
+                      <h2 class="font-semibold">
+                        3. Операции BitrixGPT
+                      </h2><p>{{ textModels.find(item => item.id === state?.defaultTextModelId)?.name || 'Основная модель не выбрана' }}</p>
+                    </div>
+                    <div>
+                      <h2 class="font-semibold">
+                        4. Настройки Битрикс24
+                      </h2><p>{{ registrationLabels[registrationState] }}</p>
+                    </div>
+                  </div>
+                  <B24Button
+                    :label="nextSection === 'diagnostics' ? 'Открыть журнал' : 'Продолжить настройку'"
+                    @click="section = nextSection"
+                  />
+                </B24Card>
+              </template>
+              <template v-else-if="section === 'connections'">
+                <B24Button
+                  label="Добавить AI-сервис"
+                  :disabled="busy"
+                  @click="editConnection()"
+                />
+                <B24Alert
+                  v-if="!state.connections.length && !connectionEditor"
+                  color="air-primary-warning"
+                  title="Подключите первый AI-сервис"
+                />
                 <div
                   v-if="state.connections.length"
                   class="grid gap-3"
                 >
                   <B24Card
-                    v-for="item in state.connections"
-                    :key="item.id"
+                    v-for="service in state.connections"
+                    :key="service.id"
                   >
                     <div class="flex flex-wrap items-center justify-between gap-3">
                       <div class="min-w-0">
                         <h2 class="font-semibold">
-                          {{ item.name }}
+                          {{ service.name }}
                         </h2>
                         <p class="text-sm break-all text-(--ui-color-base-2)">
-                          {{ item.baseUrl }}
+                          {{ service.baseUrl }}
                         </p>
                         <p class="text-sm">
-                          {{ item.hasKey ? 'API-ключ сохранён' : 'API-ключ отсутствует' }}
+                          {{ service.hasKey ? 'API-ключ сохранён' : 'API-ключ отсутствует' }}
                         </p>
                       </div>
                       <div class="flex gap-2">
@@ -411,19 +529,102 @@ onMounted(load)
                           color="air-secondary"
                           label="Изменить"
                           :disabled="busy"
-                          @click="editConnection(item)"
+                          @click="editConnection(service)"
                         />
                         <B24Button
                           color="air-secondary"
                           label="Удалить"
                           :disabled="busy"
-                          @click="removeConnection(item)"
+                          @click="removeConnection(service)"
                         />
                       </div>
                     </div>
+                    <div class="mt-4 space-y-2">
+                      <p
+                        v-if="!state.models.some(model => model.connectionId === service.id)"
+                        class="text-sm"
+                      >
+                        Модели ещё не добавлены.
+                      </p>
+                      <div
+                        v-for="item in state.models.filter(model => model.connectionId === service.id)"
+                        :key="item.id"
+                        class="border-t border-(--ui-color-base-4) py-3"
+                      >
+                        <div class="flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <h2 class="font-semibold">
+                              {{ item.name }}
+                            </h2>
+                            <p class="text-sm text-(--ui-color-base-2)">
+                              {{ configuredModelLabel(item) }}
+                            </p>
+                            <p class="text-sm">
+                              {{ item.id === state.defaultTextModelId ? 'Модель текста по умолчанию · ' : '' }}{{ item.id === state.defaultAudioModelId ? 'Модель речи по умолчанию · ' : '' }}{{ item.test ? (item.test.ok ? 'Проверена' : 'Ошибка проверки') : 'Не проверена' }}
+                            </p>
+                            <p
+                              v-if="item.test"
+                              class="text-xs text-(--ui-color-base-2)"
+                            >
+                              {{ item.test.message }} · {{ new Date(item.test.at).toLocaleString('ru-RU') }}
+                            </p>
+                            <p
+                              v-if="item.category === 'file'"
+                              class="text-sm text-(--ui-color-base-2)"
+                            >
+                              Разбор документов, OCR и описание изображений можно проверить отдельно. Сценарий BitrixGPT пока не подтверждён.
+                            </p>
+                          </div>
+                          <div class="flex flex-wrap gap-2">
+                            <B24Button
+                              v-if="item.category === 'text'"
+                              color="air-primary"
+                              label="Проверить модель"
+                              :loading="testingId === item.id"
+                              :disabled="busy && testingId !== item.id"
+                              data-testid="model-test"
+                              @click="testModel(item)"
+                            />
+                            <label
+                              v-else
+                              class="block text-sm"
+                            >
+                              {{ item.category === 'file' ? 'Проверить документом или изображением' : 'Проверить короткой аудиозаписью' }}
+                              <input
+                                type="file"
+                                :accept="item.category === 'file' ? '.txt,.csv,.tsv,.pdf,.doc,.docx,.odt,.rtf,.xls,.xlsx,.ods,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp' : 'audio/*,.mp3,.m4a,.wav,.ogg,.webm'"
+                                :disabled="busy"
+                                @change="selectSampleTest(item, $event)"
+                              >
+                            </label>
+                            <B24Button
+                              color="air-secondary"
+                              label="Изменить"
+                              :disabled="busy"
+                              @click="editModel(item); goToModel()"
+                            />
+                            <B24Button
+                              color="air-secondary"
+                              label="Удалить"
+                              :disabled="busy"
+                              @click="removeModel(item)"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                      <B24Button
+                        label="Добавить модель"
+                        color="air-secondary"
+                        :disabled="busy"
+                        @click="addModel(service.id)"
+                      />
+                    </div>
                   </B24Card>
                 </div>
-                <B24Card>
+                <B24Card
+                  v-if="connectionEditor"
+                  id="connection-editor"
+                >
                   <template #header>
                     <h2 class="font-semibold">
                       {{ connection.id ? 'Изменить подключение' : '1. Подключить AI-сервис' }}
@@ -436,8 +637,10 @@ onMounted(load)
                     <label class="block space-y-1">
                       <span>AI-сервис</span>
                       <B24SelectMenu
+                        :key="connection.id || 'new'"
                         v-model="connection.provider"
                         :items="providerOptions"
+                        :disabled="!!connection.id || busy"
                         value-key="value"
                         :search-input="false"
                         class="w-full"
@@ -481,87 +684,10 @@ onMounted(load)
                         color="air-secondary"
                         label="Отмена"
                         :disabled="busy"
-                        @click="editConnection()"
-                      />
-                      <B24Button
-                        v-if="state.connections.length"
-                        type="button"
-                        color="air-secondary"
-                        label="Настроить модель"
-                        @click="goToModel"
+                        @click="connectionEditor = false; connection.key = ''"
                       />
                     </div>
                   </form>
-                </B24Card>
-                <h2 class="text-lg font-semibold">
-                  2. Выберите, какой AI будет обрабатывать запросы
-                </h2>
-                <p class="text-sm">
-                  Например, DeepSeek отвечает на текстовые вопросы, а сервис распознавания речи превращает аудиозапись в текст. Выберите модель из списка вашего сервиса и проверьте её.
-                </p>
-                <B24Alert
-                  v-if="!state.connections.length"
-                  color="air-primary-warning"
-                  title="Сначала добавьте подключение"
-                />
-                <B24Card
-                  v-for="item in state.models"
-                  :key="item.id"
-                >
-                  <div class="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 class="font-semibold">
-                        {{ item.name }}
-                      </h2>
-                      <p class="text-sm text-(--ui-color-base-2)">
-                        {{ configuredModelLabel(item) }} · {{ connectionName(item.connectionId) }}
-                      </p>
-                      <p class="text-sm">
-                        {{ item.id === state.defaultTextModelId ? 'Модель текста по умолчанию · ' : '' }}{{ item.id === state.defaultAudioModelId ? 'Модель речи по умолчанию · ' : '' }}{{ item.test ? (item.test.ok ? 'Проверена' : 'Ошибка проверки') : 'Не проверена' }}
-                      </p>
-                      <p
-                        v-if="item.category === 'file'"
-                        class="text-sm text-(--ui-color-base-2)"
-                      >
-                        Разбор документов, OCR и описание изображений можно проверить отдельно. Сценарий BitrixGPT пока не подтверждён.
-                      </p>
-                    </div>
-                    <div class="flex flex-wrap gap-2">
-                      <B24Button
-                        v-if="item.category === 'text'"
-                        color="air-primary"
-                        label="Проверить модель"
-                        :loading="testingId === item.id"
-                        :disabled="busy && testingId !== item.id"
-                        data-testid="model-test"
-                        @click="testModel(item)"
-                      />
-                      <label
-                        v-else
-                        class="block text-sm"
-                      >
-                        {{ item.category === 'file' ? 'Проверить документом или изображением' : 'Проверить короткой аудиозаписью' }}
-                        <input
-                          type="file"
-                          :accept="item.category === 'file' ? '.txt,.csv,.tsv,.pdf,.doc,.docx,.odt,.rtf,.xls,.xlsx,.ods,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp' : 'audio/*,.mp3,.m4a,.wav,.ogg,.webm'"
-                          :disabled="busy"
-                          @change="selectSampleTest(item, $event)"
-                        >
-                      </label>
-                      <B24Button
-                        color="air-secondary"
-                        label="Изменить"
-                        :disabled="busy"
-                        @click="editModel(item); goToModel()"
-                      />
-                      <B24Button
-                        color="air-secondary"
-                        label="Удалить"
-                        :disabled="busy"
-                        @click="removeModel(item)"
-                      />
-                    </div>
-                  </div>
                 </B24Card>
                 <B24Alert
                   v-if="lastTest"
@@ -570,7 +696,7 @@ onMounted(load)
                   :description="lastTest.message"
                 />
                 <B24Card
-                  v-if="state.connections.length"
+                  v-if="modelEditor && state.connections.length"
                   id="model-editor"
                 >
                   <template #header>
@@ -585,6 +711,7 @@ onMounted(load)
                     <label class="block space-y-1"><span>Подключение</span><B24SelectMenu
                       v-model="model.connectionId"
                       :items="connectionOptions"
+                      :disabled="true"
                       value-key="value"
                       :search-input="false"
                       class="w-full"
@@ -597,6 +724,7 @@ onMounted(load)
                       <B24SelectMenu
                         :model-value="model.model"
                         :items="[...modelPresets]"
+                        :search-input="false"
                         class="w-full"
                         @update:model-value="selectPreset(String($event))"
                       />
@@ -648,7 +776,7 @@ onMounted(load)
                         color="air-secondary"
                         label="Отмена"
                         :disabled="busy"
-                        @click="editModel()"
+                        @click="modelEditor = false"
                       />
                     </div>
                   </form>
@@ -662,7 +790,7 @@ onMounted(load)
                   title="Сначала подключите AI-сервис"
                 >
                   <template #description>
-                    <p>Выберите сервис, укажите ключ и сохраните модель. Затем вернитесь сюда, чтобы назначить её задачам BitrixGPT.</p>
+                    <p>Выберите сервис, укажите ключ и сохраните модель. Затем вернитесь сюда, чтобы назначить её операциям BitrixGPT.</p>
                     <B24Button
                       label="Подключить AI-сервис"
                       color="air-secondary"
@@ -672,40 +800,70 @@ onMounted(load)
                 </B24Alert>
                 <B24Card>
                   <h2 class="font-semibold mb-3">
-                    Текстовые задачи BitrixGPT
+                    Основная текстовая модель
                   </h2>
                   <label class="block space-y-1 max-w-lg"><span>Модель</span><B24SelectMenu
-                    :model-value="state.defaultTextModelId ?? ''"
+                    :model-value="state.defaultTextModelId ?? 'none'"
                     :items="textOptions"
+                    :search-input="false"
                     value-key="value"
                     :disabled="busy"
                     class="w-full"
-                    @update:model-value="change({ action: 'setDefaultModel', id: $event || null }, 'Модель по умолчанию сохранена.')"
+                    @update:model-value="change({ action: 'setDefaultModel', id: $event === 'none' || $event === 'default' ? null : $event }, 'Модель по умолчанию сохранена.')"
                   /></label>
                   <B24Accordion
                     class="mt-5"
-                    :items="[{ label: 'Выбрать другие модели для отдельных задач' }]"
+                    :items="operationGroups.map(group => ({ ...group, label: group.title, value: group.title }))"
+                    type="multiple"
                   >
-                    <template #body>
-                      <div class="mt-3 grid gap-4 sm:grid-cols-2">
-                        <label
-                          v-for="(label, scenario) in TEXT_SCENARIOS"
+                    <template #body="{ item }">
+                      <div class="grid gap-4">
+                        <B24FormField
+                          v-for="scenario in item.scenarios"
                           :key="scenario"
-                          class="block space-y-1"
+                          :label="TEXT_SCENARIOS[scenario]"
                         >
-                          <span>{{ label }}</span>
                           <B24SelectMenu
-                            :model-value="state.textRoutes?.[scenario] ?? ''"
+                            :model-value="state.textRoutes?.[scenario] ?? 'default'"
                             :items="scenarioOptions"
+                            :search-input="false"
                             value-key="value"
                             :disabled="busy"
                             class="w-full"
-                            @update:model-value="change({ action: 'setScenarioModel', scenario, id: $event || null }, 'Модель сценария сохранена.')"
+                            @update:model-value="change({ action: 'setScenarioModel', scenario, id: $event === 'default' ? null : $event }, 'Модель операции сохранена.')"
                           />
-                        </label>
+                        </B24FormField>
                       </div>
                     </template>
                   </B24Accordion>
+                </B24Card>
+                <B24Card>
+                  <h2 class="font-semibold mb-3">
+                    Распознавание речи
+                  </h2>
+                  <label class="block space-y-1 max-w-lg">
+                    <span>Сервис распознавания речи</span>
+                    <B24SelectMenu
+                      :model-value="state.defaultAudioModelId ?? 'none'"
+                      :items="audioOptions"
+                      :search-input="false"
+                      value-key="value"
+                      :disabled="busy"
+                      class="w-full"
+                      @update:model-value="change({ action: 'setAudioModel', id: $event === 'none' || $event === 'default' ? null : $event }, 'Модель речи сохранена.')"
+                    />
+                  </label>
+                  <p class="mt-3 text-sm">
+                    Для видеовстреч используется выбранная модель распознавания речи; для резюме — текстовая модель операции «Видеовстречи».
+                  </p>
+                </B24Card>
+              </template>
+
+              <template v-else-if="section === 'portal'">
+                <B24Card class="space-y-3">
+                  <h2 class="font-semibold">
+                    Текст
+                  </h2>
                   <p class="mt-3 text-sm text-(--ui-color-base-2)">
                     Зарегистрируйте движок, затем выберите «AI Connect — текст» в штатных настройках BitrixGPT.
                   </p>
@@ -738,21 +896,10 @@ onMounted(load)
                     </div>
                   </div>
                 </B24Card>
-                <B24Card>
-                  <h2 class="font-semibold mb-3">
-                    Распознавание речи
+                <B24Card class="space-y-3">
+                  <h2 class="font-semibold">
+                    Речь и видеозвонки
                   </h2>
-                  <label class="block space-y-1 max-w-lg">
-                    <span>Сервис распознавания речи</span>
-                    <B24SelectMenu
-                      :model-value="state.defaultAudioModelId ?? ''"
-                      :items="audioOptions"
-                      value-key="value"
-                      :disabled="busy"
-                      class="w-full"
-                      @update:model-value="change({ action: 'setAudioModel', id: $event || null }, 'Модель речи сохранена.')"
-                    />
-                  </label>
                   <p class="mt-3 text-sm">
                     {{ audioAvailable ? registrationLabels[audioRegistrationState] : 'Сервер распознавания не настроен.' }}
                   </p>
@@ -804,6 +951,22 @@ onMounted(load)
                       />
                     </div>
                   </div>
+                </B24Card>
+                <B24Card class="space-y-3">
+                  <h2 class="font-semibold">
+                    Выбор AI в Битрикс24
+                  </h2>
+                  <p>Откройте раздел AI в настройках портала и выберите зарегистрированный AI Connect. Затем выполните запрос и проверьте его в журнале.</p>
+                  <B24Button
+                    label="Открыть настройки Битрикс24"
+                    :disabled="busy"
+                    @click="openPortalSettings"
+                  />
+                  <B24Button
+                    label="Открыть журнал"
+                    color="air-secondary"
+                    @click="section = 'diagnostics'"
+                  />
                 </B24Card>
               </template>
 
@@ -885,9 +1048,9 @@ onMounted(load)
                   <h2 class="font-semibold">
                     Запись запросов BitrixGPT
                   </h2>
-                  <p>На разрешённом тестовом портале можно на час включить запись текстов запросов и системных инструкций. Запись работает параллельно с обычной обработкой AI. Тексты могут содержать тестовые данные портала.</p>
+                  <p>Администратор может на 60 минут включить запись запросов AI Connect этого портала. Запись может содержать данные сотрудников и клиентов. Просматривайте и удаляйте записи после диагностики.</p>
                   <p v-if="trace && !trace.available">
-                    Запись протокола на этом портале недоступна.
+                    Не удалось подтвердить установку портала.
                   </p>
                   <p v-else-if="trace && trace.expiresAt > Date.now()">
                     Запись включена до {{ new Date(trace.expiresAt).toLocaleTimeString('ru-RU') }}
@@ -957,12 +1120,9 @@ onMounted(load)
                       class="w-full"
                     />
                   </B24FormField>
-                  <p v-if="license?.mode !== 'active'">
-                    Для отправки через сервер поддержки требуется активная лицензия. Вы можете связаться с разработчиком по электронной почте.
-                  </p>
                   <B24Button
                     label="Отправить обращение"
-                    :disabled="busy || !supportSummary.trim() || license?.mode !== 'active' || !license.hasKey"
+                    :disabled="busy || !supportSummary.trim()"
                     @click="sendSupport"
                   />
                   <B24Alert
@@ -973,70 +1133,94 @@ onMounted(load)
                 </B24Card>
               </template>
               <template v-else-if="section === 'diagnostics'">
-                <B24Card>
-                  <div class="flex items-center justify-between gap-2">
-                    <h2 class="font-semibold">
-                      Запросы BitrixGPT
-                    </h2>
+                <B24Card class="space-y-4">
+                  <div class="flex flex-wrap items-center justify-between gap-3">
+                    <B24SelectMenu
+                      v-model="jobFilter"
+                      :items="jobOptions"
+                      value-key="value"
+                      :search-input="false"
+                    />
                     <B24Button
                       label="Обновить"
                       color="air-secondary"
-                      :disabled="busy"
-                      @click="loadEngine"
+                      @click="refreshJobs"
                     />
                   </div>
+                  <p class="text-sm">
+                    Здесь видны запросы, поступившие на AI Connect. Запросы автоматически обновляются каждые 5 секунд.
+                  </p>
+                  <B24Alert
+                    v-if="journalError"
+                    color="air-primary-warning"
+                    :title="journalError"
+                  />
                   <p
-                    v-if="!jobs.length"
-                    class="mt-3 text-sm"
+                    v-if="!filteredJobs.length"
+                    class="text-sm"
                   >
-                    Запросов пока нет.
+                    Нет запросов по выбранному фильтру. Проверьте выбор AI Connect в настройках портала.
                   </p>
                   <div
-                    v-for="job in jobs"
-                    :key="job.id"
-                    class="mt-3 border-b border-(--ui-color-base-5) pb-2 text-sm"
+                    v-else
+                    class="overflow-x-auto"
                   >
-                    <p>{{ new Date(job.createdAt).toLocaleString() }} · {{ jobLabels[job.state] }}{{ job.outcome === 'error' ? ' (ошибка модели)' : '' }}</p>
-                    <p>{{ job.category === 'call' ? 'Видеозвонок' : job.category === 'audio' ? 'Распознавание речи' : job.scenario ? TEXT_SCENARIOS[job.scenario] : 'Текст' }} · {{ job.model ?? 'Модель ещё не выбрана' }} · Попыток обработки: {{ job.modelAttempts }} · попыток доставки: {{ job.callbackAttempts }}</p>
-                    <p v-if="job.trackCount">
-                      Дорожек распознавания: {{ job.trackCount }}{{ job.trackFallback ? ' (участник не определён, одна дорожка)' : '' }}
-                    </p>
-                  </div>
-                </B24Card>
-                <B24Card>
-                  <h2 class="font-semibold mb-3">
-                    Последние проверки моделей
-                  </h2>
-                  <p
-                    v-if="!state.models.some(item => item.test)"
-                    class="text-sm text-(--ui-color-base-2)"
-                  >
-                    Проверок пока нет.
-                  </p>
-                  <div
-                    v-for="item in state.models.filter(item => item.test)"
-                    :key="item.id"
-                    class="border-b border-(--ui-color-base-4) py-3 space-y-1"
-                  >
-                    <div class="font-medium">
-                      {{ item.name }} — {{ item.test?.ok ? 'Ответ получен' : 'Ошибка' }}
-                    </div>
-                    <p class="text-sm">
-                      {{ item.test?.message }}
-                    </p>
-                    <p class="text-xs text-(--ui-color-base-2)">
-                      {{ new Date(item.test!.at).toLocaleString('ru-RU') }}
-                    </p>
+                    <table class="w-full text-sm text-left">
+                      <thead>
+                        <tr class="border-b border-(--ui-color-base-4)">
+                          <th class="p-2">
+                            Время
+                          </th><th class="p-2">
+                            Операция
+                          </th><th class="p-2">
+                            Модель
+                          </th><th class="p-2">
+                            Состояние
+                          </th><th class="p-2">
+                            Подробности
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr
+                          v-for="job in filteredJobs"
+                          :key="job.id"
+                          class="border-b border-(--ui-color-base-4)"
+                        >
+                          <td class="p-2">
+                            {{ new Date(job.createdAt).toLocaleString('ru-RU') }}
+                          </td>
+                          <td class="p-2">
+                            {{ job.category === 'call' ? 'Видеозвонок' : job.category === 'audio' ? 'Распознавание речи' : job.scenario ? TEXT_SCENARIOS[job.scenario] : 'Текст' }}
+                          </td>
+                          <td class="p-2">
+                            {{ job.model ?? '—' }}
+                          </td>
+                          <td class="p-2">
+                            {{ jobLabels[job.state] }}{{ job.outcome === 'error' ? ' · ошибка модели' : '' }}
+                          </td>
+                          <td class="p-2">
+                            <B24Accordion :items="[{ label: 'Подробнее' }]">
+                              <template #body>
+                                <p>ID: {{ job.id }}</p><p>Попыток обработки: {{ job.modelAttempts }} · доставки: {{ job.callbackAttempts }}</p><p v-if="job.finishedAt">
+                                  Длительность: {{ Math.max(0, (job.finishedAt - job.createdAt) / 1000).toFixed(1) }} с
+                                </p><p v-if="job.totalTokens !== undefined">
+                                  Токенов: {{ job.totalTokens }}
+                                </p><p v-if="job.status">
+                                  HTTP: {{ job.status }}
+                                </p><p v-if="job.trackCount">
+                                  Дорожек: {{ job.trackCount }}
+                                </p>
+                              </template>
+                            </B24Accordion>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
                   </div>
                 </B24Card>
               </template>
             </template>
-            <PortalFooter :section="section" />
-            <B24Button
-              color="air-secondary"
-              label="Закрыть настройки"
-              @click="closeSettings"
-            />
           </div>
         </template>
       </B24DashboardPanel>

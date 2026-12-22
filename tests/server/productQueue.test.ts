@@ -66,6 +66,27 @@ describe('durable product queue', () => {
     expect(JSON.stringify(data.get(productJobsKey('one')))).not.toContain('payload')
   })
 
+  it('retains completed journal metadata after the callback TTL and records reported tokens', async () => {
+    vi.useFakeTimers()
+    try {
+      const send = (async (url: string) => url.includes('deepseek.com')
+        ? Response.json({ choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }], usage: { total_tokens: 12 } })
+        : new Response(null, { status: 200 })) as typeof fetch
+      const id = await enqueueTextRequest(kv, 'one', request({ ttl: 5 }))
+      await processTextJob(kv, 'one', send)
+      await processTextJob(kv, 'one', send)
+      vi.setSystemTime(Date.now() + 10_000)
+      await processTextJob(kv, 'one', send)
+      expect(await productJobSummary(kv, 'one')).toEqual([expect.objectContaining({ id, state: 'delivered', totalTokens: 12, finishedAt: expect.any(Number) })])
+      expect(JSON.stringify(data.get(productJobsKey('one')))).not.toContain('payload')
+      vi.setSystemTime(Date.now() + 8 * 86400_000)
+      await processTextJob(kv, 'one', send)
+      expect(await productJobSummary(kv, 'one')).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('delivers an error callback after provider failure', async () => {
     const send = (async (url: string, init: RequestInit) => {
       if (url.includes('deepseek.com')) return new Response(null, { status: 401 })
@@ -108,7 +129,7 @@ describe('durable product queue', () => {
       expect(second).not.toBe(first)
       release(Response.json({ choices: [{ message: { content: 'Old result' }, finish_reason: 'stop' }] }))
       await pending
-      expect(await productJobSummary(kv, 'one')).toEqual([expect.objectContaining({ id: second, state: 'queued', modelAttempts: 0 })])
+      expect(await productJobSummary(kv, 'one')).toEqual([expect.objectContaining({ id: second, state: 'queued', modelAttempts: 0 }), expect.objectContaining({ id: first, state: 'failed', outcome: 'error' })])
     } finally {
       vi.useRealTimers()
     }

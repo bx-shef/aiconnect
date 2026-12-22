@@ -42,19 +42,21 @@ it('denies calls without a license when required, including invalid configuratio
   await expect(requireProductLicense(kv, 'one')).resolves.toBeUndefined()
 })
 
-it('records only on explicitly enabled test portals, encrypts at rest, and clears on uninstall', async () => {
+it('records only after explicit activation on an installed portal, encrypts at rest, and clears on uninstall', async () => {
   const raw = JSON.stringify({ prompt: 'real prompt https://portal.example/secret Bearer TOKEN', auth: { token: 'SECRET' } })
-  await changeProductTrace(kv, 'one', 'enable')
   await recordProductTrace(kv, 'one', 'id', 'text', raw)
   expect((await getProductTrace(kv, 'one')).entries).toEqual([])
-  vi.stubEnv('AICONNECT_DEVELOPER_PORTALS', host)
   await changeProductTrace(kv, 'one', 'enable')
   await recordProductTrace(kv, 'one', 'id', 'text', raw)
   expect((await getProductTrace(kv, 'one')).entries[0]?.request).toEqual({ prompt: 'real prompt [URL] Bearer [скрыто]' })
   expect(JSON.stringify(data.get(productTraceKey('one')))).not.toContain('real prompt')
+  await recordProductTrace(kv, 'one', 'mail', 'text', JSON.stringify({ prompt: 'Write to sample@example.com please' }))
+  const masked = (await getProductTrace(kv, 'one')).entries[0]?.request.prompt
+  expect(masked).toContain('Write to')
+  expect(masked).not.toContain('sample@example.com')
   await changeProductTrace(kv, 'one', 'disable')
   await recordProductTrace(kv, 'one', 'id2', 'text', raw)
-  expect((await getProductTrace(kv, 'one')).entries).toHaveLength(1)
+  expect((await getProductTrace(kv, 'one')).entries).toHaveLength(2)
   await removePortal(kv, 'one')
   expect(data.has(productTraceKey('one'))).toBe(false)
 })

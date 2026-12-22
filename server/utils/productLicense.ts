@@ -144,8 +144,10 @@ export async function requireProductLicense(kv: KeyValue, memberId: string) {
 export async function productSupportCredentials(kv: KeyValue, memberId: string) {
   const portal = await getPortal(kv, memberId)
   const saved = await record(kv, memberId)
-  if (!portal || !saved.keyEnc || evaluateLicense(saved.certificate, memberId, portal.domain).mode !== 'active') {
-    throw new SettingsError(409, 'Для отправки обращения через сервер активируйте лицензию AI Connect.')
+  if (!portal) throw new SettingsError(409, 'Установка портала не подтверждена.')
+  const base = { fp: licenseFingerprint(memberId, portal.domain), domain: portal.domain, product: LICENSE_PRODUCT }
+  if (saved.keyEnc && evaluateLicense(saved.certificate, memberId, portal.domain).mode === 'active') {
+    return { ...base, key: decryptSecret(saved.keyEnc) }
   }
-  return { key: decryptSecret(saved.keyEnc), fp: licenseFingerprint(memberId, portal.domain), domain: portal.domain, product: LICENSE_PRODUCT }
+  return base
 }

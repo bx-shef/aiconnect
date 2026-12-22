@@ -50,14 +50,30 @@ interface Job {
   category?: 'text' | 'audio' | 'call'
   trackCount?: number
   trackFallback?: boolean
+  finishedAt?: number
+  totalTokens?: number
 }
 
 const MAX_ACTIVE = 32
 const MAX_RETAINED = 2048
 const MAX_PROMPT_BYTES = 128 * 1024
 const MAX_TTL = 86400
+const JOURNAL_RETENTION_MS = 7 * 86400_000
+const MAX_JOURNAL_ENTRIES = 200
 
 const terminal = (job: Job) => job.state === 'delivered' || job.state === 'failed'
+function retainedJobs(jobs: Job[], now: number): Job[] {
+  const normalized = jobs.map((job) => {
+    if (job.expiresAt > now || terminal(job)) return job
+    const expired: Job = { ...job, state: 'failed', outcome: 'error', finishedAt: job.expiresAt }
+    delete expired.payload
+    return expired
+  })
+  const expiredHistory = normalized.filter(job => terminal(job) && job.expiresAt <= now
+    && (job.finishedAt ?? job.createdAt) > now - JOURNAL_RETENTION_MS).slice(-MAX_JOURNAL_ENTRIES)
+  const historyIds = new Set(expiredHistory.map(job => job.id))
+  return normalized.filter(job => job.expiresAt > now || historyIds.has(job.id))
+}
 const open = <T>(blob: string): T => JSON.parse(decryptSecret(blob)) as T
 const seal = (value: unknown): string => encryptSecret(JSON.stringify(value))
 
@@ -137,8 +153,8 @@ export async function enqueueProductRequest(kv: KeyValue, memberId: string, raw:
     if (!portal) throw new SettingsError(404, 'Portal not installed')
     const { input, ttl } = readRequest(raw, portal.domain, category)
     const dedupKey = createHash('sha256').update(input.callbackUrl).digest('hex')
-    const jobs = (await readJobs(kv, memberId)).filter(job => job.expiresAt > now)
-    const existing = jobs.find(job => job.dedupKey === dedupKey)
+    const jobs = retainedJobs(await readJobs(kv, memberId), now)
+    const existing = jobs.find(job => job.expiresAt > now && job.dedupKey === dedupKey)
     if (existing) {
       id = existing.id
       return
@@ -164,10 +180,10 @@ export function enqueueTextRequest(kv: KeyValue, memberId: string, raw: string, 
 }
 
 export async function productJobSummary(kv: KeyValue, memberId: string) {
-  return (await readJobs(kv, memberId)).slice(-20).reverse().map(job => ({
+  return retainedJobs(await readJobs(kv, memberId), Date.now()).slice(-MAX_JOURNAL_ENTRIES).reverse().map(job => ({
     id: job.id, state: job.state, createdAt: job.createdAt, model: job.model,
     modelAttempts: job.modelAttempts, callbackAttempts: job.callbackAttempts, status: job.status,
-    outcome: job.outcome, scenario: job.scenario, category: job.category ?? 'text', trackCount: job.trackCount, trackFallback: job.trackFallback
+    outcome: job.outcome, scenario: job.scenario, category: job.category ?? 'text', trackCount: job.trackCount, trackFallback: job.trackFallback, finishedAt: job.finishedAt, totalTokens: job.totalTokens
   }))
 }
 
@@ -190,8 +206,8 @@ async function nextJob(kv: KeyValue, memberId: string, now: number): Promise<Job
   await withKeyLock(productSettingsKey(memberId), async () => {
     if (!await getPortal(kv, memberId)) return
     const jobs = await readJobs(kv, memberId)
-    const retained = jobs.filter(job => job.expiresAt > now)
-    if (retained.length < jobs.length) {
+    const retained = retainedJobs(jobs, now)
+    if (retained.length !== jobs.length || retained.some((job, index) => job !== jobs[index])) {
       if (retained.length) await kv.setItem(productJobsKey(memberId), retained)
       else await kv.removeItem(productJobsKey(memberId))
     }
@@ -226,6 +242,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
         return
       }
       let callback = failure(input)
+      let totalTokens: number | undefined
       try {
         await requireProductLicense(kv, memberId)
         if (input.audio) {
@@ -283,7 +300,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
           const answer = await completeTextModel({
             kind: model.provider, model: model.model, key: model.key, baseUrl: model.baseUrl,
             messages, maxTokens: input.maxTokens, json: input.json
-          }, send)
+          }, send, (tokens) => { totalTokens = tokens })
           const restored = shield.restore(answer).split(model.key).join('[скрыто]')
           callback = { url: input.callbackUrl, body: { result: validateScenarioResult(input.promptCode, restored, input.constraints) } }
         }
@@ -299,7 +316,10 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
           return
         }
       }
-      await updateJob(kv, memberId, job.id, item => prepareCallback(item, callback))
+      await updateJob(kv, memberId, job.id, (item) => {
+        if (totalTokens !== undefined) item.totalTokens = totalTokens
+        prepareCallback(item, callback)
+      })
       return
     }
 
@@ -320,7 +340,10 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
       if (status >= 200 && status < 300) item.state = 'delivered'
       else if (item.callbackAttempts >= 3 || (status >= 400 && status < 500 && status !== 429)) item.state = 'failed'
       else item.nextAt = now + 5000 * item.callbackAttempts
-      if (terminal(item)) delete item.payload
+      if (terminal(item)) {
+        item.finishedAt = Date.now()
+        delete item.payload
+      }
     })
   })
 }
