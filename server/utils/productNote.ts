@@ -33,13 +33,12 @@ async function refreshArticle(call: RestV3Call, memberId: string, collectionId: 
   const markdown = result.item?.markdown
   const marker = articleMarker(memberId, collectionId, article.value)
   if (typeof markdown !== 'string' || !markdown.includes(marker)) return
-  const attachments = markdown.match(/\[\[(?:image|file|video)\b[^\]]*\]\]/g) ?? []
   const normalize = (text: string) => text.replace(/\s+/g, ' ').trim()
-  const current = normalize(markdown.replace(marker, '').replace(/\[\[(?:image|file|video)\b[^\]]*\]\]/g, ''))
+  const segments = markdown.split(marker).flatMap(text => text.split(/\[\[(?:image|file|video)\b[^\]]*\]\]/g)).map(text => text.trim()).filter(Boolean)
+  const current = normalize(segments.join(' '))
   const legacy = LEGACY_HELP_ARTICLES.some(item => item.value === article.value && normalize(item.content) === current)
-  if (!legacy) return
-  const next = [article.content, ...attachments, marker].join('\n\n')
-  await call('note.document.update', { id, fields: { markdown: next }, overwrite: false }, keyFor(memberId, `refresh:${collectionId}:${id}:${HELP_REVISION}`))
+  if (!legacy || segments.length !== 1 || !segments[0]) return
+  await call('note.document.content.edit', { id, edits: [{ old: segments[0], new: article.content, replaceAll: false }] }, keyFor(memberId, `refresh:${collectionId}:${id}:${HELP_REVISION}`))
 }
 
 const validId = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0

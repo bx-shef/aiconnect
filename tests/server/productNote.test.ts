@@ -88,10 +88,12 @@ it('updates unchanged legacy articles, preserves images and leaves edited docume
     if (method === 'note.collection.add') return { item: { id: 42 } }
     if (method === 'note.document.tree.list') return { items: docs }
     if (method === 'note.document.content.get') return { item: docs.find(item => item.id === params?.id) }
-    if (method === 'note.document.update') {
+    if (method === 'note.document.content.edit') {
       const doc = docs.find(item => item.id === params?.id)!
-      doc.markdown = (params?.fields as { markdown: string }).markdown
-      expect(params?.overwrite).toBe(false)
+      const edit = (params?.edits as { old: string, new: string, replaceAll: boolean }[])[0]!
+      expect(doc.markdown).toContain(edit.old)
+      expect(edit.replaceAll).toBe(false)
+      doc.markdown = doc.markdown.replace(edit.old, edit.new)
       return { item: doc }
     }
     const fields = params?.fields as { title: string, markdown: string }
@@ -114,7 +116,7 @@ it('updates unchanged legacy articles, preserves images and leaves edited docume
   expect(first).toContain(HELP_ARTICLES[0].content)
   expect(first).toContain('[[image fileId=180 width=75 align=center]]')
   expect(docs.find(item => item.id === state.articles.license)!.markdown).toBe(originalLicense)
-  expect(call.mock.calls.filter(([method]) => method === 'note.document.update')).toHaveLength(7)
+  expect(call.mock.calls.filter(([method]) => method === 'note.document.content.edit')).toHaveLength(7)
   await ensureProductNote(kv, 'one', call)
-  expect(call.mock.calls.filter(([method]) => method === 'note.document.update')).toHaveLength(7)
+  expect(call.mock.calls.filter(([method]) => method === 'note.document.content.edit')).toHaveLength(7)
 })
