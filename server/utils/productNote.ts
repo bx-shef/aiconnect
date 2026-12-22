@@ -52,8 +52,11 @@ export async function ensureProductNote(kv: KeyValue, memberId: string, call: Re
         if (found[0].accessLevel !== 'full') throw new Error('The existing knowledge base is not writable')
         const tree = await call('note.document.tree.list', { collectionId: found[0].id }) as { items?: TreeItem[], truncated?: boolean }
         if (!Array.isArray(tree?.items) || tree.truncated) throw new Error('Invalid Note document tree')
-        const first = tree.items.find(item => item.title === HELP_ARTICLES[0]!.label && validId(item.id))
-        if (!first || !await ownedArticle(call, memberId, found[0].id, HELP_ARTICLES[0]!.value, first.id)) throw new Error('Existing collection is not owned by AI Connect')
+        // A partial import may contain only the last articles in the reading order.
+        // Confirm ownership using any existing article from the managed collection.
+        const known = HELP_ARTICLES.find(article => tree.items!.some(item => item.title === article.label && validId(item.id)))
+        const existing = tree.items.find(item => item.title === known?.label && validId(item.id))
+        if (!known || !existing || !await ownedArticle(call, memberId, found[0].id, known.value, existing.id)) throw new Error('Existing collection is not owned by AI Connect')
         state.collectionId = found[0].id
       } else {
         const result = await call('note.collection.add', { fields: { name: COLLECTION_NAME } }, keyFor(memberId, 'collection')) as { item?: CollectionItem }
@@ -65,7 +68,9 @@ export async function ensureProductNote(kv: KeyValue, memberId: string, call: Re
 
     const result = await call('note.document.tree.list', { collectionId: state.collectionId }) as { items?: TreeItem[], truncated?: boolean }
     if (!Array.isArray(result?.items) || result.truncated) throw new Error('Invalid or truncated Note document tree')
-    for (const article of HELP_ARTICLES) {
+    // Note inserts new root documents at the top of the sidebar.
+    // Creating in reverse gives a fresh collection the reading order of HELP_ARTICLES.
+    for (const article of [...HELP_ARTICLES].reverse()) {
       const previousId = state.articles[article.value]
       if (validId(previousId) && result.items.some(item => item.id === previousId)) continue
       const match = result.items.filter(item => item.title === article.label && validId(item.id))
