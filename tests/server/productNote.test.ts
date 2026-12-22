@@ -1,6 +1,7 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { HELP_ARTICLES } from '../../shared/helpArticles'
 import { ensureProductNote } from '../../server/utils/productNote'
+import { LEGACY_HELP_ARTICLES } from '../../server/utils/legacyHelpArticles'
 import { productNoteKey, removePortal, saveInstall, type KeyValue } from '../../server/utils/tokenStore'
 
 const data = new Map<string, unknown>()
@@ -78,4 +79,42 @@ it('does not adopt a matching collection using an article marker copied from ano
   await expect(ensureProductNote(kv, 'one', other)).rejects.toThrow('Existing collection is not owned by AI Connect')
   expect(other.mock.calls.map(([method]) => method)).toEqual(['note.collection.list', 'note.document.tree.list', 'note.document.content.get'])
   expect(data.has(productNoteKey('one'))).toBe(false)
+})
+
+it('updates unchanged legacy articles, preserves images and leaves edited documents intact', async () => {
+  const docs: { id: number, title: string, markdown: string }[] = []
+  const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    if (method === 'note.collection.list') return { items: [] }
+    if (method === 'note.collection.add') return { item: { id: 42 } }
+    if (method === 'note.document.tree.list') return { items: docs }
+    if (method === 'note.document.content.get') return { item: docs.find(item => item.id === params?.id) }
+    if (method === 'note.document.update') {
+      const doc = docs.find(item => item.id === params?.id)!
+      doc.markdown = (params?.fields as { markdown: string }).markdown
+      expect(params?.overwrite).toBe(false)
+      return { item: doc }
+    }
+    const fields = params?.fields as { title: string, markdown: string }
+    const item = { id: 100 + docs.length, title: fields.title, markdown: fields.markdown }
+    docs.push(item)
+    return { item }
+  })
+  const state = await ensureProductNote(kv, 'one', call)
+  for (const article of HELP_ARTICLES) {
+    const doc = docs.find(item => item.id === state.articles[article.value])!
+    const legacy = LEGACY_HELP_ARTICLES.find(item => item.value === article.value)!
+    doc.markdown = doc.markdown.replace(article.content, legacy.content)
+    if (article.value === 'start') doc.markdown += '\n\n[[image fileId=180 width=75 align=center]]'
+    if (article.value === 'license') doc.markdown += '\n\nLocal instructions'
+  }
+  const originalLicense = docs.find(item => item.id === state.articles.license)!.markdown
+  await kv.setItem(productNoteKey('one'), { collectionId: state.collectionId, articles: state.articles })
+  await ensureProductNote(kv, 'one', call)
+  const first = docs.find(item => item.id === state.articles.start)!.markdown
+  expect(first).toContain(HELP_ARTICLES[0].content)
+  expect(first).toContain('[[image fileId=180 width=75 align=center]]')
+  expect(docs.find(item => item.id === state.articles.license)!.markdown).toBe(originalLicense)
+  expect(call.mock.calls.filter(([method]) => method === 'note.document.update')).toHaveLength(7)
+  await ensureProductNote(kv, 'one', call)
+  expect(call.mock.calls.filter(([method]) => method === 'note.document.update')).toHaveLength(7)
 })

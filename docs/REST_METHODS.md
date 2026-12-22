@@ -96,5 +96,6 @@
 | `note.document.tree.list` | REST v3, дерево статей для повторяемой установки | Документация Note |
 | `note.document.content.get` | REST v3, подтверждение принадлежности ранее созданной статьи | Документация Note |
 | `note.document.add` | REST v3, создание статьи с collectionId, title и markdown | Документация Note |
+| `note.document.update` | REST v3, обновление прежней статьи без перезаписи несохранённых изменений | [Документация Note](https://apidocs.bitrix24.ru/api-reference/note/document/note-document-update.html) |
 
 [Создание базы](https://apidocs.bitrix24.ru/api-reference/note/collection/note-collection-add.html), [создание статьи](https://apidocs.bitrix24.ru/api-reference/note/document/note-document-add.html). Scope `note`.
