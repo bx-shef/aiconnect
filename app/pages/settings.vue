@@ -77,7 +77,7 @@ const operationGroups: { title: string, scenarios: TextScenario[] }[] = [
   { title: 'Потоки и сайты', scenarios: ['flows', 'sites'] },
   { title: 'Видеовстречи', scenarios: ['meetings'] }
 ]
-const scenarioOptions = computed(() => [{ value: 'default', label: 'По умолчанию' + (textModels.value.find(item => item.id === state.value?.defaultTextModelId) ? ' (' + textModels.value.find(item => item.id === state.value?.defaultTextModelId)!.name + ')' : '') }, ...textOptions.value.slice(1)])
+const scenarioOptions = computed(() => [{ value: 'default', label: 'Модель по умолчанию' + (textModels.value.find(item => item.id === state.value?.defaultTextModelId) ? ' (' + textModels.value.find(item => item.id === state.value?.defaultTextModelId)!.name + ')' : '') }, ...textOptions.value.slice(1)])
 const audioOptions = computed(() => [{ value: 'none', label: 'Не выбрана' }, ...audioModels.value.map(item => ({ value: item.id, label: item.name }))])
 const connectionOptions = computed(() => state.value?.connections.map(item => ({ value: item.id, label: item.name })) ?? [])
 const license = ref<{ mode: string, required: boolean, hasKey: boolean, agreementUrl: string, agreementReady?: boolean, agreementVersion?: string, agreementPending?: string, expiresAt?: number | null }>()
@@ -313,7 +313,7 @@ function selectSampleTest(item: ModelView, event: Event) {
   input.value = ''
 }
 
-const configuredModelLabel = (item: ModelView) => item.category === 'audio' ? 'Распознавание речи' : item.category === 'file' ? 'Документы и изображения' : 'Текстовые задачи'
+const configuredModelLabel = (item: ModelView) => item.category === 'audio' ? 'Распознавание речи' : item.category === 'file' ? 'Документы и изображения' : 'Текстовые операции'
 const goToModel = async () => {
   await nextTick()
   document.getElementById('model-editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
