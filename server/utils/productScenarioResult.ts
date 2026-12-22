@@ -17,6 +17,8 @@ interface ResultConstraints {
   criterionNames?: string[]
   enums?: Record<string, unknown[]>
   existingCriteria?: { name: string, description?: string }[]
+  siteBlockRange?: [number, number]
+  siteNavigationOrder?: boolean
 }
 
 function decoded(value: unknown): unknown {
@@ -41,7 +43,17 @@ export function scenarioFieldTypes(markers: unknown): Record<string, string> | u
 }
 
 /** Retain only small, relevant schema constraints from encrypted request markers. */
-export function scenarioConstraints(code: ScenarioPrompt | undefined, markers: unknown): ResultConstraints | undefined {
+export function scenarioConstraints(code: ScenarioPrompt | undefined, markers: unknown, prompt = ''): ResultConstraints | undefined {
+  if (code === 'landing_ai_site_structure') {
+    // Open cloud prompts specify the allowed range; older closed templates may not expose it.
+    const range = /\bcount\s*=\s*independently choose an integer from (\d+)\s+to\s+(\d+)\b/i.exec(prompt)
+    const min = positiveId(range?.[1])
+    const max = positiveId(range?.[2])
+    return {
+      siteBlockRange: min !== undefined && max !== undefined && min <= max ? [min, max] : undefined,
+      siteNavigationOrder: prompt.includes('The menu items of the first block in `content` must match the `navigation_title` values of the following blocks in the same order.')
+    }
+  }
   if (!object(markers)) return undefined
   switch (code) {
     case 'extract_form_fields': {
@@ -135,10 +147,23 @@ function validResult(code: ScenarioPrompt, value: JsonObject, constraints?: Resu
     }
     case 'landing_ai_site_structure': {
       const fields = ['context', 'navigation_title', 'goal', 'outline', 'content', 'style', 'palette']
-      return Object.keys(value).length === 1 && Array.isArray(value.blocks) && value.blocks.length > 0
-        && value.blocks.every(block => object(block) && Object.keys(block).length === fields.length + 1
+      if (Object.keys(value).length !== 1 || !Array.isArray(value.blocks) || !value.blocks.length
+        || !value.blocks.every(block => object(block) && Object.keys(block).length === fields.length + 1
           && fields.every(field => nonempty(block[field]))
-          && typeof block.images_count === 'number' && Number.isSafeInteger(block.images_count) && block.images_count >= 0)
+          && typeof block.images_count === 'number' && Number.isSafeInteger(block.images_count) && block.images_count >= 0)) return false
+      const bounds = constraints?.siteBlockRange
+      if (bounds && (value.blocks.length < bounds[0] || value.blocks.length > bounds[1])) return false
+      if (constraints?.siteNavigationOrder) {
+        const content = String(value.blocks[0].content)
+        let cursor = 0
+        for (const block of value.blocks.slice(1)) {
+          const title = String(block.navigation_title)
+          const index = content.indexOf(title, cursor)
+          if (index < 0) return false
+          cursor = index + title.length
+        }
+      }
+      return true
     }
     case 'landing_ai_site_moderation':
     case 'landing_markup_site_moderation':

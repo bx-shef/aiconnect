@@ -214,6 +214,26 @@ describe('durable product queue', () => {
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', scenario: 'sites', state: 'delivered' })
   })
 
+  it('sends an error callback when the site model exceeds the block range from the incoming prompt', async () => {
+    const blocks = Array.from({ length: 11 }, (_, index) => ({
+      context: 'Introduction', navigation_title: `Section ${index + 1}`, goal: 'Inform', outline: 'Images: 0',
+      content: 'Pump', style: 'Minimal', palette: 'Blue', images_count: 0
+    }))
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) return Response.json({ choices: [{ message: { content: JSON.stringify({ blocks }) }, finish_reason: 'stop' }] })
+      expect(url).toBe(errorCallback)
+      expect(JSON.parse(String(init.body))).toMatchObject({ api_request_completed: true })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({
+      payload_provider: 'prompt', payload_raw: 'landing_ai_site_structure',
+      prompt: 'count = independently choose an integer from 6 to 10 depending on topic complexity and the natural page length'
+    }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered' })
+  })
+
   it('routes audio to a separate ASR model and never sends the signed file URL to the provider', async () => {
     vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://asr.example.test/private/v1')
     const added = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', key: 'asr-key' })

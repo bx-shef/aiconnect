@@ -139,7 +139,7 @@ function readRequest(raw: string, domain: string, category: 'text' | 'audio' | '
       callbackUrl: validCallback(body.callbackUrl, domain),
       errorCallbackUrl: validCallback(body.errorCallbackUrl, domain),
       promptCode,
-      constraints: scenarioConstraints(promptCode, body.payload_markers)
+      constraints: scenarioConstraints(promptCode, body.payload_markers, body.prompt)
     },
     ttl: duration
   }

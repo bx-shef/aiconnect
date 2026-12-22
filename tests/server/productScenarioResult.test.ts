@@ -40,6 +40,23 @@ describe('measured scenario result contracts', () => {
     expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...block, goal: '' }] }))).toThrow()
   })
 
+  it('checks the block range and navigation order specified by the open cloud prompt', () => {
+    const prompt = 'count = independently choose an integer from 6 to 10 depending on topic complexity and the natural page length\nThe menu items of the first block in `content` must match the `navigation_title` values of the following blocks in the same order.'
+    const constraints = scenarioConstraints('landing_ai_site_structure', undefined, prompt)
+    const blocks = Array.from({ length: 6 }, (_, index) => ({
+      context: 'Introduction', navigation_title: `Section ${index + 1}`, goal: 'Inform', outline: 'Images: 0',
+      content: index === 0 ? 'Section 2, Section 3, Section 4, Section 5, Section 6' : 'Pump',
+      style: 'Minimal', palette: 'Blue', images_count: 0
+    }))
+    const answer = JSON.stringify({ blocks })
+    expect(constraints).toMatchObject({ siteBlockRange: [6, 10], siteNavigationOrder: true })
+    expect(validateScenarioResult('landing_ai_site_structure', answer, constraints)).toBe(answer)
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [...blocks, ...blocks.slice(1)] }), constraints)).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: blocks.slice(0, 5) }), constraints)).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...blocks[0], content: 'Section 3, Section 2, Section 4, Section 5, Section 6' }, ...blocks.slice(1)] }), constraints)).toThrow()
+    expect(scenarioConstraints('landing_ai_site_structure', {}, 'Older closed template')).toEqual({ siteBlockRange: undefined, siteNavigationOrder: false })
+  })
+
   it('rejects unknown CRM field names and non-array list values', () => {
     const fields = scenarioFieldTypes({ fields: '{"TITLE":"string","TAGS":"list[string]"}' })
     expect(() => validateScenarioResult('extract_form_fields', '{"UNKNOWN":"x","comment":[]}', { fields })).toThrow()
