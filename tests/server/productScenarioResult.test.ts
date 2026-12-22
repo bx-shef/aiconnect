@@ -12,6 +12,34 @@ describe('measured scenario result contracts', () => {
     expect(validateScenarioResult('landing_ai_site_moderation', site)).toBe(site)
   })
 
+  it('validates the measured input enhancement and page structure contracts', () => {
+    const enhanced = {
+      category: 'Equipment', title: 'Blue pump', brief: 'Test briefing', profile: 'Supplier', audience: 'Buyers',
+      design: 'Minimal', offer: 'Inspect the pump', palette: 'Blue', previewPrompt: 'Pump', imageStyleBrief: 'No images',
+      seoTitle: 'Blue pump', seoDescription: 'Test description', seoKeywords: 'pump', domains: ['blue-pump.example']
+    }
+    const block = {
+      context: 'Site introduction', navigation_title: 'Home', goal: 'Inform', outline: 'Images: 0', content: 'Inspect the pump',
+      style: 'Minimal', palette: 'Blue', images_count: 0
+    }
+    const enhancedAnswer = JSON.stringify(enhanced)
+    const structureAnswer = JSON.stringify({ blocks: [block] })
+    expect(validateScenarioResult('landing_ai_site_input_enhance', enhancedAnswer)).toBe(enhancedAnswer)
+    expect(validateScenarioResult('landing_ai_site_structure', structureAnswer)).toBe(structureAnswer)
+    expect(() => validateScenarioResult('landing_ai_site_input_enhance', JSON.stringify({ ...enhanced, domains: 'blue-pump.example' }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_input_enhance', JSON.stringify({ ...enhanced, domains: [] }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_input_enhance', JSON.stringify({ ...enhanced, title: '' }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_input_enhance', JSON.stringify({ ...enhanced, extra: true }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [] }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [block], extra: true }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...block, extra: true }] }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...block, images_count: -1 }] }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...block, images_count: 0.5 }] }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...block, images_count: '0' }] }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...block, images_count: Number.MAX_SAFE_INTEGER + 1 }] }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...block, goal: '' }] }))).toThrow()
+  })
+
   it('rejects unknown CRM field names and non-array list values', () => {
     const fields = scenarioFieldTypes({ fields: '{"TITLE":"string","TAGS":"list[string]"}' })
     expect(() => validateScenarioResult('extract_form_fields', '{"UNKNOWN":"x","comment":[]}', { fields })).toThrow()

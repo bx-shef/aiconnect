@@ -127,6 +127,19 @@ function validResult(code: ScenarioPrompt, value: JsonObject, constraints?: Resu
       return strings(value.positive_highlights) && Array.isArray(value.advices)
         && value.positive_highlights.length + value.advices.length > 0
         && value.advices.every(row => object(row) && nonempty(row.factor) && nonempty(row.advice))
+    case 'landing_ai_site_input_enhance': {
+      const fields = ['category', 'title', 'brief', 'profile', 'audience', 'design', 'offer', 'palette', 'previewPrompt', 'imageStyleBrief', 'seoTitle', 'seoDescription', 'seoKeywords']
+      return Object.keys(value).length === fields.length + 1
+        && fields.every(field => nonempty(value[field]))
+        && Array.isArray(value.domains) && value.domains.length > 0 && value.domains.every(nonempty)
+    }
+    case 'landing_ai_site_structure': {
+      const fields = ['context', 'navigation_title', 'goal', 'outline', 'content', 'style', 'palette']
+      return Object.keys(value).length === 1 && Array.isArray(value.blocks) && value.blocks.length > 0
+        && value.blocks.every(block => object(block) && Object.keys(block).length === fields.length + 1
+          && fields.every(field => nonempty(block[field]))
+          && typeof block.images_count === 'number' && Number.isSafeInteger(block.images_count) && block.images_count >= 0)
+    }
     case 'landing_ai_site_moderation':
     case 'landing_markup_site_moderation':
       return string(value.decision) && ['allow', 'soft_block', 'hard_block'].includes(value.decision)

@@ -191,6 +191,29 @@ describe('durable product queue', () => {
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered' })
   })
 
+  it('routes page structure through the sites model and requests JSON even for an HTML response format', async () => {
+    const settings = await getProductSettings(kv, 'one')
+    const configured = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'Sites', model: 'deepseek-v4-pro', connectionId: settings.connections[0]!.id })
+    await changeProductSettings(kv, 'one', { action: 'setScenarioModel', scenario: 'sites', id: configured.models[1]!.id })
+    const answer = JSON.stringify({ blocks: [{
+      context: 'Introduction', navigation_title: 'Home', goal: 'Inform', outline: 'Images: 0', content: 'Pump',
+      style: 'Minimal', palette: 'Blue', images_count: 0
+    }] })
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) {
+        expect(JSON.parse(String(init.body))).toMatchObject({ model: 'deepseek-v4-pro', response_format: { type: 'json_object' } })
+        return Response.json({ choices: [{ message: { content: answer }, finish_reason: 'stop' }] })
+      }
+      expect(url).toBe(callback)
+      expect(JSON.parse(String(init.body))).toEqual({ result: answer })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'landing_ai_site_structure', response_format: 'html' }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', scenario: 'sites', state: 'delivered' })
+  })
+
   it('routes audio to a separate ASR model and never sends the signed file URL to the provider', async () => {
     vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://asr.example.test/private/v1')
     const added = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', key: 'asr-key' })
