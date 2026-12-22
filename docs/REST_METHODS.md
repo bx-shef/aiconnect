@@ -86,3 +86,15 @@
   повторять нельзя (`event.bind`, дальше — регистрация провайдеров), поэтому повторы выключены один
   раз при создании фрейма (`app/config/b24.ts → sdkRestrictionParams`). Невыполненные порталом
   запросы (лимиты, 429) SDK по-прежнему повторяет.
+
+## База знаний 2.0 (Note), продуктовый режим
+
+| Метод | Назначение | Статус |
+| --- | --- | --- |
+| `note.collection.list` | REST v3, поиск существующей базы приложения перед созданием | Документация Note |
+| `note.collection.add` | REST v3, создание базы справки с полем fields.name | Документация Note |
+| `note.document.tree.list` | REST v3, дерево статей для повторяемой установки | Документация Note |
+| `note.document.content.get` | REST v3, подтверждение принадлежности ранее созданной статьи | Документация Note |
+| `note.document.add` | REST v3, создание статьи с collectionId, title и markdown | Документация Note |
+
+[Создание базы](https://apidocs.bitrix24.ru/api-reference/note/collection/note-collection-add.html), [создание статьи](https://apidocs.bitrix24.ru/api-reference/note/document/note-document-add.html). Scope `note`.

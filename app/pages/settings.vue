@@ -35,6 +35,7 @@ type Section = typeof sections[number]['id']
 const route = useRoute()
 const b24 = useB24()
 const api = useApi()
+const noteError = ref('')
 const open = ref(false)
 const config = useRuntimeConfig()
 const product = computed(() => productModeEnabled(config.public.productMode))
@@ -184,6 +185,9 @@ async function load() {
     if (!product.value || !await b24.init()) return
     b24.getOrThrow().parent.setTitle('AI Connect — настройки')
     state.value = await api.get<ProductSettingsView>('/api/settings', 5000)
+    void api.post('/api/settings/note', {}).catch((error) => {
+      noteError.value = error instanceof Error ? error.message : 'Не удалось установить справку Note.'
+    })
     await Promise.all([loadEngine(), loadExtras()])
   } catch (e) {
     error.value = e instanceof ApiError && e.status === 403 ? 'Настройки доступны только администратору.' : 'Не удалось загрузить настройки. Проверьте установку приложения.'
@@ -446,6 +450,11 @@ onMounted(async () => {
               <B24Skeleton class="h-8 w-48" />
               <B24Skeleton class="h-32 w-full" />
             </div>
+            <B24Alert
+              v-if="noteError"
+              color="air-primary-warning"
+              :title="noteError"
+            />
             <B24Alert
               v-if="error"
               color="air-primary-alert"

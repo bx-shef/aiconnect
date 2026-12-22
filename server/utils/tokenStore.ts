@@ -47,6 +47,7 @@ const domainKey = (domain: string) => `domain:${domain.toLowerCase()}`
 export const productSettingsKey = (memberId: string) => `product:${memberId.toLowerCase()}`
 export const productJobsKey = (memberId: string) => `productJobs:${memberId.toLowerCase()}`
 export const productLicenseKey = (memberId: string) => `productLicense:${memberId.toLowerCase()}`
+export const productNoteKey = (memberId: string) => `productNote:${memberId.toLowerCase()}`
 export const productTraceKey = (memberId: string) => `productTrace:${memberId.toLowerCase()}`
 
 function isRecord(value: unknown): value is PortalRecord {
@@ -131,6 +132,7 @@ export async function removePortal(kv: KeyValue, memberId: string): Promise<void
     await kv.removeItem(productJobsKey(memberId))
     await kv.removeItem(productLicenseKey(memberId))
     await kv.removeItem(productTraceKey(memberId))
+    await kv.removeItem(productNoteKey(memberId))
     if (prev) await removeDomainIfOwned(kv, prev.domain, prev.memberId)
     await kv.removeItem(portalKey(memberId))
   })

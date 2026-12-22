@@ -7,6 +7,7 @@
 // а installFinish не вызывается — вне режима установки SDK на нём падает.
 // Провайдеры BitrixGPT (`ai.engine.register`) здесь не регистрируются — это этапы 1–3 docs/PLAN.md.
 
+import { productModeEnabled } from '#shared/productSettings'
 import { eventBindCalls, missingScopes, staleEventHandlers } from '~/utils/install'
 
 type StepState = 'wait' | 'run' | 'ok' | 'warn' | 'fail'
@@ -42,6 +43,7 @@ async function runInstall() {
   mark('scope', 'run')
   const granted = await b24.call<string[]>('scope')
   const missing = missingScopes(granted)
+  if (productModeEnabled(config.public.productMode) && !granted.includes('note')) missing.push('note')
   mark('scope', missing.length ? 'warn' : 'ok', missing.length ? `Не выданы права: ${missing.join(', ')} — добавьте их в карточке приложения` : undefined)
 
   // Сначала — новое, потом снимаем старое: если регистрация упадёт, у приложения останется хотя

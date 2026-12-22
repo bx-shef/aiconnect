@@ -85,6 +85,21 @@ export function makeFrameCall(domain: string, accessToken: string, creds: OAuthC
   return restCallFrom(client)
 }
 
+/** REST v3 uses the same verified frame token, with stable idempotency keys for writes. */
+export type RestV3Call = (method: string, params?: Record<string, unknown>, idempotencyKey?: string) => Promise<unknown>
+
+export function makeFrameV3Call(domain: string, accessToken: string, creds: OAuthCreds): RestV3Call {
+  const client = new B24OAuth(oauthParams({
+    domain, memberId: '', accessToken, refreshToken: '', expiresAt: Date.now() + 3_600_000, applicationToken: ''
+  }, Date.now()), creds)
+  client.setCustomRefreshAuth(() => Promise.reject(new Error(FRAME_TOKEN_REJECTED)))
+  return async (method, params = {}, idempotencyKey) => {
+    const result = await client.actions.v3.call.make({ method, params, idempotencyKey })
+    if (!result.isSuccess) throw new Error(method + ': ' + result.getErrorMessages().join('; '))
+    return result.getData()?.result
+  }
+}
+
 /**
  * Клиент по сохранённому токену установки. SDK сам обновит просроченный access-токен и
  * отдаст новые токены в `persist` — их надо сохранить, иначе следующий вызов начнёт со старого.
