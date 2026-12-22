@@ -22,6 +22,7 @@ export interface ConnectionView {
   name: string
   provider: ProviderKind
   baseUrl: string
+  hasBaseUrl?: boolean
   hasKey: boolean
 }
 

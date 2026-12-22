@@ -59,7 +59,11 @@ const testingId = ref('')
 const engine = ref<SpyEngine>()
 const audioEngine = ref<SpyEngine>()
 const callEngine = ref<SpyEngine>()
-const audioAvailable = ref(false)
+const audioAvailable = computed(() => {
+  const model = state.value?.models.find(item => item.id === state.value?.defaultAudioModelId)
+  const selected = state.value?.connections.find(item => item.id === model?.connectionId)
+  return Boolean(selected?.hasBaseUrl && selected.hasKey)
+})
 const registered = ref<EngineRecord[]>([])
 const jobs = ref<ProductJobSummary[]>([])
 const registrationError = ref('')
@@ -81,7 +85,7 @@ const operationGroups: { title: string, scenarios: TextScenario[] }[] = [
 const scenarioOptions = computed(() => [{ value: 'default', label: 'Модель по умолчанию' + (textModels.value.find(item => item.id === state.value?.defaultTextModelId) ? ' (' + textModels.value.find(item => item.id === state.value?.defaultTextModelId)!.name + ')' : '') }, ...textOptions.value.slice(1)])
 const audioOptions = computed(() => [{ value: 'none', label: 'Не выбрана' }, ...audioModels.value.map(item => ({ value: item.id, label: item.name }))])
 const connectionOptions = computed(() => state.value?.connections.map(item => ({ value: item.id, label: item.name })) ?? [])
-const license = ref<{ mode: string, required: boolean, hasKey: boolean, agreementUrl: string, agreementReady?: boolean, agreementVersion?: string, agreementPending?: string, expiresAt?: number | null }>()
+const license = ref<{ mode: string, required: boolean, hasKey: boolean, type?: string, agreementUrl: string, agreementReady?: boolean, agreementVersion?: string, agreementPending?: string, expiresAt?: number | null, validUntil?: number }>()
 const licenseKey = ref('')
 const accepted = ref(false)
 const trace = ref<{ available: boolean, expiresAt: number, entries: { id: string, at: number, category: string, request: Record<string, string> }[] }>()
@@ -90,6 +94,9 @@ const supportRequestId = ref('')
 const supportPendingSummary = ref('')
 const supportTicket = ref('')
 const licenseLabels: Record<string, string> = { none: 'Лицензия не активирована', active: 'Лицензия действительна', expired: 'Срок лицензии истёк', invalid: 'Сертификат недействителен' }
+const licenseLabel = computed(() => license.value?.mode === 'active' && license.value.type === 'trial'
+  ? 'Пробная лицензия действительна'
+  : license.value ? licenseLabels[license.value.mode] : 'Состояние неизвестно')
 
 async function loadExtras() {
   const results = await Promise.allSettled([
@@ -147,8 +154,10 @@ function sendSupport() {
 const connectionEditor = ref(false)
 const modelEditor = ref(false)
 const connection = reactive({ id: '', name: 'DeepSeek', provider: 'deepseek' as ProviderKind, baseUrl: '', key: '' })
+const mediaConnection = computed(() => connection.provider === 'standAsr' || connection.provider === 'standExtract')
 const model = reactive({ id: '', connectionId: '', name: '', model: '' })
 const editedConnection = computed(() => state.value?.connections.find(item => item.id === connection.id))
+const modelConnection = computed(() => state.value?.connections.find(item => item.id === model.connectionId))
 const modelPresets = computed<readonly string[]>(() => {
   const selected = state.value?.connections.find(item => item.id === model.connectionId)
   return selected ? PROVIDER_PRESETS[selected.provider].models : []
@@ -164,6 +173,7 @@ function editConnection(item?: ConnectionView) {
   connectionEditor.value = true
   modelEditor.value = false
   Object.assign(connection, item ? { ...item, key: '' } : { id: '', name: 'DeepSeek', provider: 'deepseek', baseUrl: '', key: '' })
+  if (mediaConnection.value) connection.baseUrl = ''
   void nextTick(() => document.getElementById('connection-editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
 }
 
@@ -202,7 +212,6 @@ async function loadEngine() {
     engine.value = result.engine
     audioEngine.value = result.audioEngine
     callEngine.value = result.callEngine
-    audioAvailable.value = result.audioAvailable
     jobs.value = result.jobs
     registered.value = parseEngineList(await b24.call('ai.engine.list'))
     registrationKnown.value = true
@@ -252,6 +261,7 @@ async function saveConnection() {
     const selected = state.value?.connections.find(item => item.id === savedId || !originalIds.has(item.id))
     connectionEditor.value = false
     connection.key = ''
+    if (mediaConnection.value) connection.baseUrl = ''
     if (selected && (!savedId || !state.value?.models.some(item => item.connectionId === selected.id))) {
       editModel()
       model.connectionId = selected.id
@@ -478,7 +488,7 @@ onMounted(async () => {
                     <div>
                       <h2 class="font-semibold">
                         1. Лицензия
-                      </h2><p>{{ license ? licenseLabels[license.mode] : 'Состояние неизвестно' }}</p>
+                      </h2><p>{{ licenseLabel }}</p>
                     </div>
                     <div>
                       <h2 class="font-semibold">
@@ -527,7 +537,7 @@ onMounted(async () => {
                           {{ service.name }}
                         </h2>
                         <p class="text-sm break-all text-(--ui-color-base-2)">
-                          {{ service.baseUrl }}
+                          Адрес API: {{ service.baseUrl || 'не настроен' }}
                         </p>
                         <p class="text-sm">
                           {{ service.hasKey ? 'API-ключ сохранён' : 'API-ключ отсутствует' }}
@@ -536,7 +546,7 @@ onMounted(async () => {
                       <div class="flex gap-2">
                         <B24Button
                           color="air-secondary"
-                          label="Изменить"
+                          label="Изменить подключение"
                           :disabled="busy"
                           @click="editConnection(service)"
                         />
@@ -608,7 +618,7 @@ onMounted(async () => {
                             </label>
                             <B24Button
                               color="air-secondary"
-                              label="Изменить"
+                              label="Изменить модель"
                               :disabled="busy"
                               @click="editModel(item); goToModel()"
                             />
@@ -664,14 +674,14 @@ onMounted(async () => {
                       data-testid="connection-name"
                     /></label>
                     <label
-                      v-if="connection.provider === 'custom'"
+                      v-if="connection.provider === 'custom' || mediaConnection"
                       class="block space-y-1"
                     ><span>Адрес API</span><B24Input
                       v-model="connection.baseUrl"
-                      required
-                      placeholder="https://example.org/v1"
+                      :required="!mediaConnection || !editedConnection?.hasBaseUrl"
+                      :placeholder="mediaConnection && editedConnection?.hasBaseUrl ? 'Адрес сохранён; введите новый для замены' : 'https://example.org/v1'"
                       class="w-full"
-                    /><span class="block text-sm text-(--ui-color-base-2)">Разрешённый оператором сервера HTTPS endpoint.</span></label>
+                    /><span class="block text-sm text-(--ui-color-base-2)">Укажите разрешённый HTTPS-адрес API до {{ connection.provider === 'standAsr' ? '/audio/transcriptions' : connection.provider === 'standExtract' ? '/extract' : '/chat/completions' }}. {{ mediaConnection ? 'Адрес хранится зашифрованным. При замене адреса введите API-ключ заново.' : '' }}</span></label>
                     <label class="block space-y-1"><span>API-ключ</span><B24Input
                       v-model="connection.key"
                       type="password"
@@ -725,6 +735,13 @@ onMounted(async () => {
                       :search-input="false"
                       class="w-full"
                     /></label>
+                    <B24Button
+                      v-if="modelConnection && ['standAsr', 'standExtract', 'custom'].includes(modelConnection.provider)"
+                      label="Изменить адрес API и ключ"
+                      color="air-secondary"
+                      :disabled="busy"
+                      @click="editConnection(modelConnection)"
+                    />
                     <B24FormField
                       v-if="modelPresets.length"
                       label="Рекомендуемые модели"
@@ -985,7 +1002,7 @@ onMounted(async () => {
                   class="space-y-4"
                 >
                   <h2 class="font-semibold">
-                    {{ licenseLabels[license.mode] }}
+                    {{ licenseLabel }}
                   </h2>
                   <p
                     v-if="!license.required"
@@ -994,16 +1011,26 @@ onMounted(async () => {
                     На тестовом стенде функции доступны без лицензии. Для коммерческого использования требуется активация.
                   </p>
                   <p v-if="license.expiresAt">
-                    Действительна до {{ new Date(license.expiresAt * 1000).toLocaleDateString('ru-RU') }}
+                    Лицензионный период до {{ new Date(license.expiresAt * 1000).toLocaleDateString('ru-RU') }}
+                  </p>
+                  <p
+                    v-if="license.validUntil && (!license.expiresAt || license.validUntil < license.expiresAt)"
+                    class="text-sm"
+                  >
+                    Сертификат действителен до {{ new Date(license.validUntil * 1000).toLocaleDateString('ru-RU') }}
+                  </p>
+                  <p v-if="license.hasKey">
+                    Лицензионный ключ сохранён в зашифрованном виде. Для замены введите новый ключ.
                   </p>
                   <B24FormField
                     label="Лицензионный ключ AI Connect"
-                    description="Ключ, полученный при приобретении лицензии на приложение."
+                    :description="license.hasKey ? 'Ввод нового ключа нужен только при замене лицензии.' : 'Ключ, полученный при приобретении лицензии на приложение.'"
                   >
                     <B24Input
                       v-model="licenseKey"
                       type="password"
                       autocomplete="new-password"
+                      :placeholder="license.hasKey ? 'Ключ сохранён' : 'Введите лицензионный ключ'"
                       class="w-full max-w-lg"
                     />
                   </B24FormField>

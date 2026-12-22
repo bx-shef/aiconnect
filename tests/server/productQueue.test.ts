@@ -192,13 +192,14 @@ describe('durable product queue', () => {
   })
 
   it('routes audio to a separate ASR model and never sends the signed file URL to the provider', async () => {
-    vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://asr.example.test/private/v1')
-    const added = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', key: 'asr-key' })
+    vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://operator.example.test/v1')
+    vi.stubEnv('AICONNECT_PROVIDER_URLS', 'https://asr.example.test/private/v1')
+    const added = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', baseUrl: 'https://asr.example.test/private/v1', key: 'asr-key' })
     const configured = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'ASR', model: 'large-v3-turbo', connectionId: added.connections[1]!.id })
     const modelId = configured.models.find(model => model.category === 'audio')!.id
     expect(configured.defaultAudioModelId).toBe(modelId)
     expect(configured.defaultTextModelId).not.toBe(modelId)
-    expect(JSON.stringify(configured)).not.toContain('asr.example.test')
+    expect(JSON.stringify(configured)).not.toContain('/private/v1')
     await expect(changeProductSettings(kv, 'one', { action: 'setDefaultModel', id: modelId })).rejects.toMatchObject({ status: 400 })
     await expect(changeProductSettings(kv, 'one', { action: 'setScenarioModel', scenario: 'flows', id: modelId })).rejects.toMatchObject({ status: 400 })
     const media = 'https://cdn-ru.bitrix24.ru/private/audio.mp3'
@@ -211,7 +212,7 @@ describe('durable product queue', () => {
         expect(init.headers).toBeUndefined()
         return new Response(Uint8Array.from([0x49, 0x44, 0x33, 0, 0]), { headers: { 'Content-Type': 'audio/mpeg' } })
       }
-      if (url.includes('asr.example.test')) {
+      if (url === 'https://asr.example.test/private/v1/audio/transcriptions') {
         const form = init.body as FormData
         expect(form.get('model')).toBe('large-v3-turbo')
         expect(form.get('file')).toBeInstanceOf(Blob)
@@ -242,7 +243,7 @@ describe('durable product queue', () => {
 
   it('returns the call transcription structure, including timestamps, via the product callback', async () => {
     vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://asr.example.test/private/v1')
-    const added = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', key: 'asr-key' })
+    const added = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', baseUrl: 'https://asr.example.test/private/v1', key: 'asr-key' })
     await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'ASR', model: 'large-v3-turbo', connectionId: added.connections[1]!.id })
     const media = 'https://cdn-ru.bitrix24.ru/private/call.mp4'
     const send = (async (url: string, init: RequestInit) => {

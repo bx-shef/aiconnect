@@ -1,4 +1,4 @@
-import { SettingsError, readSmallJson } from './productProvider'
+import { SettingsError, readSmallJson, providerBaseUrl } from './productProvider'
 
 export const MAX_AUDIO_BYTES = 25 * 1024 * 1024
 export const MODEL_TEST_SAMPLE_BYTES = 320 * 1024
@@ -15,14 +15,14 @@ export interface AudioFile {
 }
 
 /** Endpoint supplied by the operator; may contain a stand access token in its path. */
-function operatorMediaUrl(value: string | undefined, errorMessage: string): string {
+function operatorMediaUrl(value: string | undefined, errorMessage: string, status = 503): string {
   try {
     const url = new URL(value ?? '')
     if (url.protocol === 'https:' && !url.username && !url.password && !url.hash && !url.search && (!url.port || url.port === '443')) {
       return url.toString().replace(/\/+$/, '')
     }
   } catch { /* generic configuration error below */ }
-  throw new SettingsError(503, errorMessage)
+  throw new SettingsError(status, errorMessage)
 }
 
 export function standAsrUrl(): string {
@@ -31,6 +31,19 @@ export function standAsrUrl(): string {
 
 export function standExtractUrl(): string {
   return operatorMediaUrl(process.env.AICONNECT_STAND_EXTRACT_URL, 'Сервер разбора файлов не настроен.')
+}
+
+/** Media uses the same exact endpoint allowlist as custom text connections.
+ * Legacy operator endpoints remain approved for their respective category. */
+export function mediaProviderUrl(provider: 'standAsr' | 'standExtract', value?: string): string {
+  const legacy = provider === 'standAsr' ? process.env.AICONNECT_STAND_ASR_URL : process.env.AICONNECT_STAND_EXTRACT_URL
+  if (!value) return provider === 'standAsr' ? standAsrUrl() : standExtractUrl()
+  const url = operatorMediaUrl(value, 'Укажите корректный HTTPS-адрес API.', 400)
+  let legacyUrl = ''
+  try {
+    legacyUrl = operatorMediaUrl(legacy, '')
+  } catch { /* No usable fallback. */ }
+  return url === legacyUrl ? url : providerBaseUrl('custom', url)
 }
 
 /** Operator URLs can contain a path capability; suppress accidental echo in diagnostic or ASR results. */
