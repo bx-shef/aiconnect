@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { HELP_ARTICLES } from '#shared/helpArticles'
+import CopyButton from '~/components/CopyButton.vue'
+import HelpArticleContent from '~/components/HelpArticleContent.vue'
 
 const props = defineProps<{ section?: string, buildOnly?: boolean, helpOnly?: boolean }>()
 const b24 = useB24()
@@ -51,6 +53,12 @@ async function openHelp() {
         rel="noopener noreferrer"
         data-testid="build-sha"
       >Сборка {{ commit }}</a>
+      <CopyButton
+        v-if="!helpOnly && commit"
+        :value="commit"
+        label="Копировать номер сборки"
+        compact
+      />
       <span v-else-if="!helpOnly">Сборка не определена</span>
     </div>
     <B24Card
@@ -60,9 +68,10 @@ async function openHelp() {
       <h2 class="font-semibold">
         {{ article.label }}
       </h2>
-      <p class="my-3 whitespace-pre-line text-sm">
-        {{ article.content }}
-      </p>
+      <HelpArticleContent
+        :content="article.content"
+        class="my-3"
+      />
       <B24Button
         label="Закрыть справку"
         color="air-secondary"

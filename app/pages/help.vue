@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import PortalFooter from '~/components/PortalFooter.vue'
+import HelpArticleContent from '~/components/HelpArticleContent.vue'
 import { HELP_ARTICLES as articles } from '#shared/helpArticles'
 
 const b24 = useB24()
 const route = useRoute()
 const router = useRouter()
 
-const selected = computed(() => articles.find(article => article.value === route.query.section)?.value ?? 'connections')
+const selected = computed(() => articles.find(article => article.value === route.query.section)?.value ?? 'start')
 onMounted(async () => {
   if (await b24.init()) b24.getOrThrow().parent.setTitle('AI Connect — справка')
 })
@@ -27,14 +28,12 @@ async function back() {
       </h1>
       <B24Card>
         <B24Accordion
-          :items="articles"
+          :items="[...articles]"
           :default-value="selected"
           type="single"
         >
           <template #body="{ item }">
-            <p class="whitespace-pre-line leading-relaxed">
-              {{ item.content }}
-            </p>
+            <HelpArticleContent :content="item.content ?? ''" />
           </template>
         </B24Accordion>
       </B24Card>
