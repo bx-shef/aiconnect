@@ -140,10 +140,12 @@ function validResult(code: ScenarioPrompt, value: JsonObject, constraints?: Resu
       return validFields(value, constraints)
     case 'dialog_script_selector': {
       const selection = value.scriptSelection
-      return object(selection) && typeof selection.scriptId === 'number' && Number.isInteger(selection.scriptId) && selection.scriptId > 0
+      if (!object(selection)) return false
+      const scriptId = positiveId(selection.scriptId)
+      return scriptId !== undefined
         && typeof selection.confidence === 'number' && selection.confidence >= 0 && selection.confidence <= 100 && nonempty(selection.rationale)
-        && (!constraints?.scriptIds?.length || constraints.scriptIds.includes(selection.scriptId))
-        && (!constraints?.predefinedScriptId || !constraints.scriptIds?.includes(constraints.predefinedScriptId) || selection.scriptId === constraints.predefinedScriptId)
+        && (!constraints?.scriptIds?.length || constraints.scriptIds.includes(scriptId))
+        && (!constraints?.predefinedScriptId || !constraints.scriptIds?.includes(constraints.predefinedScriptId) || scriptId === constraints.predefinedScriptId)
     }
     case 'dialog_quality_scorer':
       return Array.isArray(value.criteria_scores)

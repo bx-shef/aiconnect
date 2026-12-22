@@ -191,6 +191,23 @@ describe('durable product queue', () => {
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered' })
   })
 
+  it('delivers the string script ID requested by the live CRM selector', async () => {
+    const answer = JSON.stringify({ scriptSelection: { scriptId: '2', confidence: 89, rationale: 'Match' } })
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) {
+        expect(JSON.parse(String(init.body)).response_format).toEqual({ type: 'json_object' })
+        return Response.json({ choices: [{ message: { content: answer }, finish_reason: 'stop' }] })
+      }
+      expect(url).toBe(callback)
+      expect(JSON.parse(String(init.body))).toEqual({ result: answer })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'dialog_script_selector', payload_markers: { scripts: '[{"id":1},{"id":2}]' } }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', scenario: 'crmQuality', state: 'delivered' })
+  })
+
   it('routes audio to a separate ASR model and never sends the signed file URL to the provider', async () => {
     vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://asr.example.test/private/v1')
     const added = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', key: 'asr-key' })

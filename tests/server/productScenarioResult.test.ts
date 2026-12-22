@@ -31,10 +31,16 @@ describe('measured scenario result contracts', () => {
 
   it('checks script IDs, predefined selections and the actual list of criteria', () => {
     const scripts = scenarioConstraints('dialog_script_selector', { scripts: '[{"id":1},{"id":2}]', predefined_script_id: '2' })
-    const answer = (id: number) => JSON.stringify({ scriptSelection: { scriptId: id, confidence: 89, rationale: 'Test' } })
+    const answer = (id: number | string) => JSON.stringify({ scriptSelection: { scriptId: id, confidence: 89, rationale: 'Test' } })
     expect(() => validateScenarioResult('dialog_script_selector', answer(1), scripts)).toThrow()
     expect(() => validateScenarioResult('dialog_script_selector', answer(9), scripts)).toThrow()
     expect(validateScenarioResult('dialog_script_selector', answer(2), scripts)).toBe(answer(2))
+    // BitrixGPT's live dialog_script_selector prompt declares scriptId as a string.
+    expect(validateScenarioResult('dialog_script_selector', answer('2'), scripts)).toBe(answer('2'))
+    expect(() => validateScenarioResult('dialog_script_selector', answer('1'), scripts)).toThrow()
+    expect(() => validateScenarioResult('dialog_script_selector', answer('9'), { scriptIds: [1, 2] })).toThrow()
+    expect(() => validateScenarioResult('dialog_script_selector', answer('2.5'))).toThrow()
+    expect(() => validateScenarioResult('dialog_script_selector', answer('9007199254740993'))).toThrow()
     const criteria = scenarioConstraints('dialog_quality_scorer', { criteria: [{ name: 'Greeting' }] })
     const noMatch = '{"criteria_scores":[],"recommendations":"Недостаточно данных"}'
     expect(validateScenarioResult('dialog_quality_scorer', noMatch, criteria)).toBe(noMatch)
