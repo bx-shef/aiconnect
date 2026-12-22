@@ -1,6 +1,6 @@
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { evaluateLicense, licenseFingerprint, requireProductLicense } from '../../server/utils/productLicense'
+import { changeProductLicense, evaluateLicense, licenseFingerprint, productAgreement, requireProductLicense } from '../../server/utils/productLicense'
 import { changeProductTrace, getProductTrace, recordProductTrace } from '../../server/utils/productTrace'
 import { productTraceKey, removePortal, saveInstall, type KeyValue } from '../../server/utils/tokenStore'
 
@@ -59,4 +59,21 @@ it('records only after explicit activation on an installed portal, encrypts at r
   expect((await getProductTrace(kv, 'one')).entries).toHaveLength(2)
   await removePortal(kv, 'one')
   expect(data.has(productTraceKey('one'))).toBe(false)
+})
+
+it('shows the published agreement version and sends exactly the version accepted by the administrator', async () => {
+  const send = vi.fn<typeof fetch>()
+  vi.stubGlobal('fetch', send)
+  try {
+    send.mockResolvedValueOnce(new Response(null, { status: 404 }))
+    expect(await productAgreement()).toEqual({ agreementReady: false })
+    send.mockResolvedValueOnce(Response.json({ product: 'shef.aiconnect', documents_ready: true, eula_version: '2026-12-22' }))
+    expect(await productAgreement()).toEqual({ agreementReady: true, agreementVersion: '2026-12-22' })
+    await expect(changeProductLicense(kv, 'one', 42, { action: 'activate', key: 'test', accepted: true })).rejects.toMatchObject({ status: 400 })
+    send.mockResolvedValueOnce(Response.json({ ok: false }, { status: 409 }))
+    await expect(changeProductLicense(kv, 'one', 42, { action: 'activate', key: 'test', accepted: true, agreementVersion: '2026-12-22' })).rejects.toBeDefined()
+    expect(JSON.parse(String(send.mock.calls.at(-1)?.[1]?.body)).eula).toEqual({ accepted: true, by: 'id 42', version: '2026-12-22' })
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

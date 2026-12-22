@@ -80,7 +80,7 @@ const operationGroups: { title: string, scenarios: TextScenario[] }[] = [
 const scenarioOptions = computed(() => [{ value: 'default', label: 'По умолчанию' + (textModels.value.find(item => item.id === state.value?.defaultTextModelId) ? ' (' + textModels.value.find(item => item.id === state.value?.defaultTextModelId)!.name + ')' : '') }, ...textOptions.value.slice(1)])
 const audioOptions = computed(() => [{ value: 'none', label: 'Не выбрана' }, ...audioModels.value.map(item => ({ value: item.id, label: item.name }))])
 const connectionOptions = computed(() => state.value?.connections.map(item => ({ value: item.id, label: item.name })) ?? [])
-const license = ref<{ mode: string, required: boolean, hasKey: boolean, agreementUrl: string, agreementPending?: string, expiresAt?: number | null }>()
+const license = ref<{ mode: string, required: boolean, hasKey: boolean, agreementUrl: string, agreementReady?: boolean, agreementVersion?: string, agreementPending?: string, expiresAt?: number | null }>()
 const licenseKey = ref('')
 const accepted = ref(false)
 const trace = ref<{ available: boolean, expiresAt: number, entries: { id: string, at: number, category: string, request: Record<string, string> }[] }>()
@@ -115,7 +115,7 @@ async function extraAction(action: () => Promise<void>) {
 
 function updateLicense(action: 'activate' | 'renew' | 'rebind' | 'accept') {
   return extraAction(async () => {
-    license.value = await api.post<NonNullable<typeof license.value>>('/api/settings/license', { action, key: licenseKey.value, accepted: accepted.value })
+    license.value = await api.post<NonNullable<typeof license.value>>('/api/settings/license', { action, key: licenseKey.value, accepted: accepted.value, agreementVersion: license.value?.agreementVersion })
     licenseKey.value = ''
     accepted.value = false
     notice.value = 'Лицензия обновлена.'
@@ -1000,7 +1000,8 @@ onMounted(async () => {
                   </B24FormField>
                   <B24Checkbox
                     v-model="accepted"
-                    label="Принимаю лицензионное соглашение"
+                    :disabled="!license.agreementReady"
+                    :label="license.agreementVersion ? 'Принимаю соглашение от ' + license.agreementVersion : 'Принимаю лицензионное соглашение'"
                   />
                   <a
                     :href="license.agreementUrl"
@@ -1008,19 +1009,24 @@ onMounted(async () => {
                     rel="noopener noreferrer"
                     class="text-blue-600 underline"
                   >Читать соглашение</a>
+                  <B24Alert
+                    v-if="!license.agreementReady"
+                    color="air-primary-warning"
+                    title="Лицензионные документы пока недоступны. Повторите позже или обратитесь в поддержку."
+                  />
                   <p v-if="license.agreementPending">
                     Доступна новая редакция соглашения {{ license.agreementPending }}. Прочитайте и примите её.
                   </p>
                   <div class="flex flex-wrap gap-2">
                     <B24Button
                       label="Активировать"
-                      :disabled="!licenseKey.trim() || !accepted || busy"
+                      :disabled="!licenseKey.trim() || !accepted || !license.agreementReady || busy"
                       @click="updateLicense('activate')"
                     />
                     <B24Button
                       v-if="license.agreementPending"
                       label="Принять новую редакцию"
-                      :disabled="!accepted || busy"
+                      :disabled="!accepted || !license.agreementReady || busy"
                       @click="updateLicense('accept')"
                     />
                     <B24Button
