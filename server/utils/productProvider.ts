@@ -7,28 +7,47 @@ export class SettingsError extends Error {
 }
 
 /** Custom addresses are explicitly approved by the deployment operator, not by a tenant. */
-function httpsBase(value: string): string {
+function apiBase(value: string): string {
   try {
     const url = new URL(value.trim())
-    if (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash) {
+    if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash) {
       return url.toString().replace(/\/+$/, '')
     }
   } catch { /* rejected below */ }
-  throw new SettingsError(400, 'Укажите корректный адрес HTTPS без логина, пароля и параметров.')
+  throw new SettingsError(400, 'Укажите корректный адрес HTTP или HTTPS без логина, пароля и параметров.')
 }
 
 export function providerBaseUrl(kind: ProviderKind, value: string, allowed = process.env.AICONNECT_PROVIDER_URLS ?? ''): string {
-  if (kind !== 'custom') return PROVIDER_PRESETS[kind].baseUrl
-  const url = httpsBase(value)
+  const preset = PROVIDER_PRESETS[kind].baseUrl
+  const url = apiBase(value || preset)
+  if (preset && url === preset) return url
   const approved = allowed.split(/[\s,]+/).filter(Boolean).map((s) => {
     try {
-      return httpsBase(s)
+      return apiBase(s)
     } catch {
       return ''
     }
   })
   if (!approved.includes(url)) throw new SettingsError(400, 'Этот адрес не разрешён сервером AI Connect.')
   return url
+}
+
+/** Addresses may carry a credential in their path. Never echo it in test previews. */
+export function redactProviderSecrets(text: string, key: string, baseUrl: string): string {
+  const publicParts = new Set(['v1', 'v2', 'api', 'models-ai', 'asr', 'extract', 'audio', 'transcriptions'])
+  const secrets = [key, baseUrl]
+  try {
+    const path = new URL(baseUrl).pathname.split('/')
+    for (const [index, part] of path.entries()) {
+      if (!part || publicParts.has(part.toLowerCase())) continue
+      // Short route names such as /a/v1 are not credentials; path capabilities are
+      // opaque tokens or the dedicated segment following /models-ai.
+      if (part.length >= 8 || path[index - 1] === 'models-ai') secrets.push(part, decodeURIComponent(part))
+    }
+  } catch { /* The literal address and key are still removed. */ }
+  const variants = secrets.flatMap(secret => [secret, JSON.stringify(secret).slice(1, -1)])
+  return [...new Set(variants.filter(Boolean))].sort((a, b) => b.length - a.length)
+    .reduce((result, secret) => result.split(secret).join('[скрыто]'), text)
 }
 
 const MAX_REPLY_BYTES = 64 * 1024
@@ -131,7 +150,7 @@ export async function testTextModel(kind: ProviderKind, baseUrl: string, key: st
     const body = await readSmallJson(response) as { choices?: { message?: { content?: unknown } }[] } | null
     const content = body?.choices?.[0]?.message?.content
     if (typeof content !== 'string' || !content.trim()) return { ok: false, message: 'Модель не вернула текстовый ответ.' }
-    return { ok: true, message: content.split(key).join('[скрыто]').trim().slice(0, 300) }
+    return { ok: true, message: redactProviderSecrets(content, key, baseUrl).trim().slice(0, 300) }
   } catch {
     return { ok: false, message: 'Не удалось получить ответ модели. Проверьте доступность провайдера.' }
   }

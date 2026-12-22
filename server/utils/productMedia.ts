@@ -1,4 +1,4 @@
-import { SettingsError, readSmallJson, providerBaseUrl } from './productProvider'
+import { SettingsError, readSmallJson, providerBaseUrl, redactProviderSecrets } from './productProvider'
 
 export const MAX_AUDIO_BYTES = 25 * 1024 * 1024
 export const MODEL_TEST_SAMPLE_BYTES = 320 * 1024
@@ -38,26 +38,21 @@ export function standExtractUrl(): string {
 export function mediaProviderUrl(provider: 'standAsr' | 'standExtract', value?: string): string {
   const legacy = provider === 'standAsr' ? process.env.AICONNECT_STAND_ASR_URL : process.env.AICONNECT_STAND_EXTRACT_URL
   if (!value) return provider === 'standAsr' ? standAsrUrl() : standExtractUrl()
-  const url = operatorMediaUrl(value, 'Укажите корректный HTTPS-адрес API.', 400)
   let legacyUrl = ''
   try {
     legacyUrl = operatorMediaUrl(legacy, '')
   } catch { /* No usable fallback. */ }
-  return url === legacyUrl ? url : providerBaseUrl('custom', url)
+  // An explicit HTTP or HTTPS Docker address is allowed only when approved by the operator.
+  let candidate = ''
+  try {
+    candidate = operatorMediaUrl(value, '', 400)
+  } catch { /* The explicit allowlist also permits HTTP in a private Docker network. */ }
+  return candidate && candidate === legacyUrl ? candidate : providerBaseUrl('custom', value)
 }
 
 /** Operator URLs can contain a path capability; suppress accidental echo in diagnostic or ASR results. */
 export function redactMediaSecrets(text: string, key: string, baseUrl: string): string {
-  const publicParts = new Set(['v1', 'v2', 'api', 'models-ai', 'asr', 'extract', 'audio', 'transcriptions'])
-  const secrets = [key, baseUrl]
-  try {
-    for (const part of new URL(baseUrl).pathname.split('/')) {
-      if (!part || publicParts.has(part.toLowerCase())) continue
-      secrets.push(part, decodeURIComponent(part))
-    }
-  } catch { /* the literal URL and key are still removed */ }
-  return [...new Set(secrets.filter(Boolean))].sort((a, b) => b.length - a.length)
-    .reduce((result, secret) => result.split(secret).join('[скрыто]'), text)
+  return redactProviderSecrets(text, key, baseUrl)
 }
 
 export function validateMediaUrl(raw: unknown, portalDomain: string): string {

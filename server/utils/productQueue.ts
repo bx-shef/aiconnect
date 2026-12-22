@@ -3,7 +3,7 @@ import { decryptSecret, encryptSecret } from './secretCrypto'
 import { getPortal, productJobsKey, productSettingsKey, type KeyValue } from './tokenStore'
 import { withKeyLock } from './keyLock'
 import { checkCallbackUrl } from './spy'
-import { completeTextModel, SettingsError } from './productProvider'
+import { completeTextModel, redactProviderSecrets, SettingsError } from './productProvider'
 import { resolveAudioModel, resolveTextModel } from './productSettings'
 import { Shield } from './privacy/shield'
 import { SCENARIO_PROMPTS, scenarioPrompt, type ScenarioPrompt, type TextScenario } from '#shared/productScenarios'
@@ -52,6 +52,8 @@ interface Job {
   trackFallback?: boolean
   finishedAt?: number
   totalTokens?: number
+  privacyMask?: boolean
+  privacyCounts?: Record<string, number>
 }
 
 const MAX_ACTIVE = 32
@@ -183,7 +185,8 @@ export async function productJobSummary(kv: KeyValue, memberId: string) {
   return retainedJobs(await readJobs(kv, memberId), Date.now()).slice(-MAX_JOURNAL_ENTRIES).reverse().map(job => ({
     id: job.id, state: job.state, createdAt: job.createdAt, model: job.model,
     modelAttempts: job.modelAttempts, callbackAttempts: job.callbackAttempts, status: job.status,
-    outcome: job.outcome, scenario: job.scenario, category: job.category ?? 'text', trackCount: job.trackCount, trackFallback: job.trackFallback, finishedAt: job.finishedAt, totalTokens: job.totalTokens
+    outcome: job.outcome, scenario: job.scenario, category: job.category ?? 'text', trackCount: job.trackCount, trackFallback: job.trackFallback, finishedAt: job.finishedAt, totalTokens: job.totalTokens,
+    privacyMask: job.privacyMask, privacyCounts: job.privacyCounts
   }))
 }
 
@@ -286,22 +289,25 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
           }
         } else {
           const model = await resolveTextModel(kv, memberId, job.scenario)
+          const shield = model.privacyMask ? new Shield() : null
+          const originalMessages = [
+            ...(input.role ? [{ role: 'system', content: input.role }] : []),
+            { role: 'user', content: input.prompt }
+          ]
+          const messages = shield ? shield.mask(originalMessages) : originalMessages
           if (!await updateJob(kv, memberId, job.id, (item) => {
             item.state = 'requesting'
             item.modelAttempts++
             item.model = model.model
+            item.privacyMask = model.privacyMask
+            item.privacyCounts = shield?.stats()
           })) return
-          const shield = new Shield()
-          const messages = shield.mask([
-            ...(input.role ? [{ role: 'system', content: input.role }] : []),
-            { role: 'user', content: input.prompt }
-          ])
           callback = failure(input, true)
           const answer = await completeTextModel({
             kind: model.provider, model: model.model, key: model.key, baseUrl: model.baseUrl,
             messages, maxTokens: input.maxTokens, json: input.json
           }, send, (tokens) => { totalTokens = tokens })
-          const restored = shield.restore(answer).split(model.key).join('[скрыто]')
+          const restored = redactProviderSecrets(shield ? shield.restore(answer) : answer, model.key, model.provider === 'custom' ? model.baseUrl : '')
           callback = { url: input.callbackUrl, body: { result: validateScenarioResult(input.promptCode, restored, input.constraints) } }
         }
       } catch (error) {

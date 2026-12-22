@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { checkProductModel, changeProductSettings, getProductSettings, resolveAudioModel } from '../../server/utils/productSettings'
+import { checkProductModel, changeProductSettings, getProductSettings, resolveAudioModel, resolveTextModel } from '../../server/utils/productSettings'
 import { providerBaseUrl } from '../../server/utils/productProvider'
 import { mediaProviderUrl } from '../../server/utils/productMedia'
 import { removePortal, saveInstall, productSettingsKey, type KeyValue } from '../../server/utils/tokenStore'
@@ -47,6 +47,20 @@ describe('tenant product settings', () => {
     const { connection } = await configure()
     await expect(changeProductSettings(kv, 'one', { action: 'saveConnection', id: connection.id, name: 'OpenAI', provider: 'openai' })).rejects.toMatchObject({ status: 400 })
     expect((await getProductSettings(kv, 'one')).connections[0]?.provider).toBe('deepseek')
+  })
+
+  it.each(['deepseek', 'openai', 'custom'] as const)('allows a configured local API address for %s', async (provider) => {
+    const baseUrl = 'http://local-model:8000/v1'
+    vi.stubEnv('AICONNECT_PROVIDER_URLS', baseUrl)
+    const settings = await changeProductSettings(kv, 'one', { action: 'saveConnection', provider, name: 'Local', baseUrl, key: secret })
+    const connection = settings.connections[0]!
+    expect(connection).toMatchObject({ baseUrl, hasBaseUrl: true })
+    const withModel = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'Local model', model: 'local', connectionId: connection.id })
+    expect(await resolveTextModel(kv, 'one')).toMatchObject({ baseUrl, provider: 'custom', key: secret })
+    const send = vi.fn(async () => Response.json({ choices: [{ message: { content: 'OK' } }] })) as unknown as typeof fetch
+    expect((await checkProductModel(kv, 'one', { id: withModel.models[0]!.id }, send)).test.ok).toBe(true)
+    expect(send).toHaveBeenCalledWith(baseUrl + '/chat/completions', expect.objectContaining({ body: expect.stringContaining('"max_tokens"') }))
+    expect(JSON.stringify(data.get(productSettingsKey('one')))).not.toContain(baseUrl)
   })
 
   it('sends the selected model to the approved endpoint and stores its test outcome', async () => {
@@ -100,7 +114,7 @@ describe('tenant product settings', () => {
     await expect(changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'ASR', provider: 'standAsr', baseUrl: 'https://unapproved.example.test/v1', key: secret })).rejects.toMatchObject({ status: 400 })
     const connected = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'ASR', provider: 'standAsr', baseUrl, key: secret })
     const connection = connected.connections[0]!
-    expect(connection).toMatchObject({ baseUrl: 'https://client-asr.example.test/…', hasBaseUrl: true })
+    expect(connection).toMatchObject({ baseUrl: 'https://client-asr.example.test/…/v1', hasBaseUrl: true })
     expect(JSON.stringify(data.get(productSettingsKey('one')))).not.toContain(baseUrl)
     await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'ASR', model: 'large-v3-turbo', connectionId: connection.id })
     await changeProductSettings(kv, 'one', { action: 'saveConnection', id: connection.id, name: 'Renamed', provider: 'standAsr' })
@@ -142,7 +156,9 @@ describe('provider targets', () => {
     const approved = 'https://api.example.com/v1'
     expect(providerBaseUrl('custom', approved + '/', approved)).toBe(approved)
     expect(() => providerBaseUrl('custom', 'https://api.example.com/v2', approved)).toThrow()
-    expect(() => providerBaseUrl('custom', 'http://localhost', 'http://localhost')).toThrow()
-    expect(providerBaseUrl('deepseek', 'https://evil.example')).toBe('https://api.deepseek.com/v1')
+    expect(() => providerBaseUrl('custom', 'http://localhost', '')).toThrow()
+    expect(providerBaseUrl('custom', 'http://asr:8000/v1', 'http://asr:8000/v1')).toBe('http://asr:8000/v1')
+    expect(() => providerBaseUrl('deepseek', 'https://evil.example', '')).toThrow()
+    expect(providerBaseUrl('deepseek', '', '')).toBe('https://api.deepseek.com/v1')
   })
 })

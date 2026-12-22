@@ -19,6 +19,8 @@ interface ProductJobSummary {
   trackFallback?: boolean
   finishedAt?: number
   totalTokens?: number
+  privacyMask?: boolean
+  privacyCounts?: Record<string, number>
 }
 
 const sections = [
@@ -75,6 +77,11 @@ const textModels = computed(() => state.value?.models.filter(item => item.catego
 const audioModels = computed(() => state.value?.models.filter(item => item.category === 'audio') ?? [])
 const registrationLabels = { absent: 'Не зарегистрирован', ok: 'Зарегистрирован', stale: 'Требуется обновить адрес', unknown: 'Не удалось проверить регистрацию' }
 const jobLabels = { queued: 'В очереди', downloading: 'Загрузка записи', requesting: 'Запрос модели', callback: 'Доставка ответа', delivered: 'Доставлен', failed: 'Ошибка доставки' }
+function privacySummary(job: ProductJobSummary): string {
+  if (job.privacyMask === false) return 'Выключено'
+  if (!job.privacyCounts) return '—'
+  return Object.entries(job.privacyCounts).map(([kind, count]) => `${kind.toLowerCase()} × ${count}`).join(', ') || '0'
+}
 const providerOptions = Object.entries(PROVIDER_PRESETS).map(([value, item]) => ({ value, label: item.name }))
 const textOptions = computed(() => [{ value: 'none', label: 'Не выбрана' }, ...textModels.value.map(item => ({ value: item.id, label: item.name }))])
 const operationGroups: { title: string, scenarios: TextScenario[] }[] = [
@@ -153,8 +160,7 @@ function sendSupport() {
 
 const connectionEditor = ref(false)
 const modelEditor = ref(false)
-const connection = reactive({ id: '', name: 'DeepSeek', provider: 'deepseek' as ProviderKind, baseUrl: '', key: '' })
-const mediaConnection = computed(() => connection.provider === 'standAsr' || connection.provider === 'standExtract')
+const connection = reactive({ id: '', name: 'DeepSeek', provider: 'deepseek' as ProviderKind, baseUrl: PROVIDER_PRESETS.deepseek.baseUrl as string, key: '' })
 const model = reactive({ id: '', connectionId: '', name: '', model: '' })
 const editedConnection = computed(() => state.value?.connections.find(item => item.id === connection.id))
 const modelConnection = computed(() => state.value?.connections.find(item => item.id === model.connectionId))
@@ -164,7 +170,7 @@ const modelPresets = computed<readonly string[]>(() => {
 })
 
 function chooseProvider() {
-  connection.baseUrl = ''
+  connection.baseUrl = PROVIDER_PRESETS[connection.provider].baseUrl
   connection.key = ''
   if (!connection.id) connection.name = PROVIDER_PRESETS[connection.provider].name
 }
@@ -172,8 +178,8 @@ function chooseProvider() {
 function editConnection(item?: ConnectionView) {
   connectionEditor.value = true
   modelEditor.value = false
-  Object.assign(connection, item ? { ...item, key: '' } : { id: '', name: 'DeepSeek', provider: 'deepseek', baseUrl: '', key: '' })
-  if (mediaConnection.value) connection.baseUrl = ''
+  Object.assign(connection, item ? { ...item, key: '' } : { id: '', name: 'DeepSeek', provider: 'deepseek', baseUrl: PROVIDER_PRESETS.deepseek.baseUrl, key: '' })
+  if (item?.baseUrl.includes('…')) connection.baseUrl = ''
   void nextTick(() => document.getElementById('connection-editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
 }
 
@@ -261,7 +267,7 @@ async function saveConnection() {
     const selected = state.value?.connections.find(item => item.id === savedId || !originalIds.has(item.id))
     connectionEditor.value = false
     connection.key = ''
-    if (mediaConnection.value) connection.baseUrl = ''
+    connection.baseUrl = ''
     if (selected && (!savedId || !state.value?.models.some(item => item.connectionId === selected.id))) {
       editModel()
       model.connectionId = selected.id
@@ -513,6 +519,17 @@ onMounted(async () => {
                 </B24Card>
               </template>
               <template v-else-if="section === 'connections'">
+                <B24Card>
+                  <B24Checkbox
+                    :model-value="state.privacyMask"
+                    label="Скрывать личные данные в тексте перед отправкой модели"
+                    :disabled="busy"
+                    @update:model-value="change({ action: 'setPrivacyMask', enabled: $event }, 'Настройка маскирования сохранена.')"
+                  />
+                  <p class="text-sm text-(--ui-color-base-2)">
+                    Подменяет распознанные имена, телефоны, адреса и другие личные данные метками. Исходные значения восстанавливаются в ответе. При отключении текст отправляется выбранному провайдеру без подмены. Аудиозаписи и файлы эта настройка не изменяет.
+                  </p>
+                </B24Card>
                 <B24Button
                   label="Добавить AI-сервис"
                   :disabled="busy"
@@ -674,14 +691,14 @@ onMounted(async () => {
                       data-testid="connection-name"
                     /></label>
                     <label
-                      v-if="connection.provider === 'custom' || mediaConnection"
                       class="block space-y-1"
                     ><span>Адрес API</span><B24Input
                       v-model="connection.baseUrl"
-                      :required="!mediaConnection || !editedConnection?.hasBaseUrl"
-                      :placeholder="mediaConnection && editedConnection?.hasBaseUrl ? 'Адрес сохранён; введите новый для замены' : 'https://example.org/v1'"
+                      :required="!editedConnection?.hasBaseUrl"
+                      :placeholder="editedConnection?.hasBaseUrl ? 'Адрес сохранён; введите новый для замены' : 'https://example.org/v1'"
                       class="w-full"
-                    /><span class="block text-sm text-(--ui-color-base-2)">Укажите разрешённый HTTPS-адрес API до {{ connection.provider === 'standAsr' ? '/audio/transcriptions' : connection.provider === 'standExtract' ? '/extract' : '/chat/completions' }}. {{ mediaConnection ? 'Адрес хранится зашифрованным. При замене адреса введите API-ключ заново.' : '' }}</span></label>
+                      data-testid="connection-url"
+                    /><span class="block text-sm text-(--ui-color-base-2)">Базовый адрес API до {{ connection.provider === 'standAsr' ? '/audio/transcriptions' : connection.provider === 'standExtract' ? '/extract' : '/chat/completions' }}. Можно задать свой сервер, в том числе доступный по локальной Docker-сети адрес, разрешённый оператором AI Connect. При замене адреса введите API-ключ заново.</span></label>
                     <label class="block space-y-1"><span>API-ключ</span><B24Input
                       v-model="connection.key"
                       type="password"
@@ -736,7 +753,7 @@ onMounted(async () => {
                       class="w-full"
                     /></label>
                     <B24Button
-                      v-if="modelConnection && ['standAsr', 'standExtract', 'custom'].includes(modelConnection.provider)"
+                      v-if="modelConnection"
                       label="Изменить адрес API и ключ"
                       color="air-secondary"
                       :disabled="busy"
@@ -1219,6 +1236,10 @@ onMounted(async () => {
                           </th><th class="p-2">
                             Состояние
                           </th><th class="p-2">
+                            Токены
+                          </th><th class="p-2">
+                            Маскирование
+                          </th><th class="p-2">
                             Подробности
                           </th>
                         </tr>
@@ -1240,6 +1261,12 @@ onMounted(async () => {
                           </td>
                           <td class="p-2">
                             {{ jobLabels[job.state] }}{{ job.outcome === 'error' ? ' · ошибка модели' : '' }}
+                          </td>
+                          <td class="p-2">
+                            {{ job.totalTokens ?? '—' }}
+                          </td>
+                          <td class="p-2">
+                            {{ privacySummary(job) }}
                           </td>
                           <td class="p-2">
                             <B24Accordion :items="[{ label: 'Подробнее' }]">

@@ -62,8 +62,46 @@ describe('durable product queue', () => {
     await processTextJob(kv, 'one', send, Date.now() + 1000)
     await processTextJob(kv, 'one', send, Date.now() + 7000)
     expect(calls.filter(url => url.includes('deepseek.com'))).toHaveLength(1)
-    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'delivered', modelAttempts: 1, callbackAttempts: 2, outcome: 'success' })
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'delivered', modelAttempts: 1, callbackAttempts: 2, outcome: 'success', privacyMask: true, privacyCounts: expect.objectContaining({ ТЕЛЕФОН: 1 }) })
     expect(JSON.stringify(data.get(productJobsKey('one')))).not.toContain('payload')
+  })
+
+  it('honors an explicit portal opt-out and records that masking was disabled', async () => {
+    expect((await getProductSettings(kv, 'one')).privacyMask).toBe(true)
+    await changeProductSettings(kv, 'one', { action: 'setPrivacyMask', enabled: false })
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) {
+        expect(init.body).toContain('375291234567')
+        return Response.json({ choices: [{ message: { content: 'OK' } }] })
+      }
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request())
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ privacyMask: false, state: 'delivered', outcome: 'success' })
+    expect((await productJobSummary(kv, 'one'))[0]?.privacyCounts).toBeUndefined()
+  })
+
+  it.each([true, false])('uses a text override and removes endpoint credentials from callback (masking %s)', async (enabled) => {
+    const baseUrl = 'http://model:8000/private-token/v1'
+    vi.stubEnv('AICONNECT_PROVIDER_URLS', baseUrl)
+    const current = await getProductSettings(kv, 'one')
+    await changeProductSettings(kv, 'one', { action: 'saveConnection', id: current.connections[0]!.id, name: 'Local DeepSeek', provider: 'deepseek', baseUrl, key: 'new-key' })
+    await changeProductSettings(kv, 'one', { action: 'setPrivacyMask', enabled })
+    const calls: { url: string, body: string }[] = []
+    const send = (async (url: string, init: RequestInit) => {
+      calls.push({ url, body: String(init.body) })
+      return url === baseUrl + '/chat/completions'
+        ? Response.json({ choices: [{ message: { content: 'URL ' + baseUrl + ' private-token new-key' } }] })
+        : new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request())
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect(calls.map(item => item.url)).toEqual([baseUrl + '/chat/completions', callback])
+    expect(calls[1]?.body).not.toMatch(/private-token|new-key/)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', state: 'delivered', privacyMask: enabled })
   })
 
   it('retains completed journal metadata after the callback TTL and records reported tokens', async () => {

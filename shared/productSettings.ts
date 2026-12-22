@@ -47,6 +47,7 @@ export interface ProductSettingsView {
   defaultTextModelId: string | null
   defaultAudioModelId: string | null
   textRoutes: TextRoutes
+  privacyMask: boolean
 }
 
 export function productModeEnabled(value: unknown): boolean {
