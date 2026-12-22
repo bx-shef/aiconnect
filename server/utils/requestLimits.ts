@@ -37,6 +37,7 @@ export const FRAME_CHECKS_PER_IP: WindowLimit = { max: 60, windowMs: 60_000 }
 /** Предел тела для пути; `null` — путь не ограничиваем (страницы, GET). */
 export function bodyLimitFor(method: string, path: string): number | null {
   if (method.toUpperCase() !== 'POST' || !path.startsWith('/api/')) return null
+  if (path.split('?')[0] === '/api/support-proof') return 64
   if (path.startsWith('/api/b24/events')) return EVENTS_BODY_LIMIT
   return path.startsWith('/api/engine/') ? ENGINE_BODY_LIMIT : API_BODY_LIMIT
 }

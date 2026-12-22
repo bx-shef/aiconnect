@@ -1,0 +1,209 @@
+import { SCENARIO_PROMPTS, type ScenarioPrompt } from '#shared/productScenarios'
+import { SettingsError } from './productProvider'
+
+type JsonObject = Record<string, unknown>
+const object = (value: unknown): value is JsonObject => !!value && typeof value === 'object' && !Array.isArray(value)
+const string = (value: unknown): value is string => typeof value === 'string'
+const nonempty = (value: unknown): value is string => string(value) && Boolean(value.trim())
+const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(string)
+const nullableString = (value: unknown) => value === null || string(value)
+
+const MODERATION_CATEGORIES = new Set(['none', 'csam', 'terrorism', 'drugs', 'weapons', 'fraud_malware', 'human_trafficking', 'forgery', 'gambling', 'war_politics', 'escort', 'alcohol_tobacco', 'medical', 'finance_crypto', 'adult', 'impersonation'])
+
+interface ResultConstraints {
+  fields?: Record<string, string>
+  scriptIds?: number[]
+  predefinedScriptId?: number
+  criterionNames?: string[]
+  enums?: Record<string, unknown[]>
+  existingCriteria?: { name: string, description?: string }[]
+}
+
+function decoded(value: unknown): unknown {
+  if (!string(value)) return value
+  try {
+    return JSON.parse(value)
+  } catch {
+    return undefined
+  }
+}
+
+function positiveId(value: unknown): number | undefined {
+  const id = typeof value === 'number' || (string(value) && /^\d+$/.test(value)) ? Number(value) : 0
+  return Number.isSafeInteger(id) && id > 0 ? id : undefined
+}
+
+export function scenarioFieldTypes(markers: unknown): Record<string, string> | undefined {
+  if (!object(markers)) return undefined
+  const fields = decoded(markers.fields)
+  if (!object(fields)) return undefined
+  return Object.fromEntries(Object.entries(fields).filter((entry): entry is [string, string] => string(entry[1])))
+}
+
+/** Retain only small, relevant schema constraints from encrypted request markers. */
+export function scenarioConstraints(code: ScenarioPrompt | undefined, markers: unknown): ResultConstraints | undefined {
+  if (!object(markers)) return undefined
+  switch (code) {
+    case 'extract_form_fields': {
+      const enums = decoded(markers.enum_fields_values)
+      return {
+        fields: scenarioFieldTypes(markers),
+        enums: object(enums) ? Object.fromEntries(Object.entries(enums).filter((entry): entry is [string, unknown[]] => Array.isArray(entry[1]))) : undefined
+      }
+    }
+    case 'dialog_script_selector': {
+      const scripts = decoded(markers.scripts)
+      return {
+        scriptIds: Array.isArray(scripts)
+          ? scripts.flatMap((row) => {
+              const id = object(row) ? positiveId(row.id) : undefined
+              return id ? [id] : []
+            })
+          : undefined,
+        predefinedScriptId: positiveId(markers.predefined_script_id)
+      }
+    }
+    case 'dialog_quality_scorer': {
+      const criteria = decoded(markers.criteria)
+      return { criterionNames: Array.isArray(criteria) ? criteria.flatMap(row => object(row) && nonempty(row.name) ? [row.name] : []) : undefined }
+    }
+    case 'dialog_quality_criteria_generator': {
+      const criteria = decoded(markers.existing_criteria)
+      return {
+        existingCriteria: Array.isArray(criteria)
+          ? criteria.flatMap(row => object(row) && nonempty(row.name)
+              ? [{ name: row.name, ...(string(row.description) ? { description: row.description } : {}) }]
+              : [])
+          : []
+      }
+    }
+    default:
+      return undefined
+  }
+}
+
+function validFieldValue(type: string, value: unknown): boolean {
+  const list = /^list\[(.+)\]$/.exec(type)
+  if (list) return Array.isArray(value) && value.every(item => validFieldValue(list[1]!, item))
+  switch (type.toLowerCase()) {
+    case 'string':
+      return string(value)
+    case 'date':
+      return string(value) && /^\d{2}\.\d{2}\.\d{4}$/.test(value)
+    case 'integer':
+    case 'int':
+      return typeof value === 'number' && Number.isSafeInteger(value)
+    case 'number':
+    case 'double':
+    case 'float':
+      return typeof value === 'number' && Number.isFinite(value)
+    case 'bool':
+    case 'boolean':
+      return typeof value === 'boolean'
+    default:
+      return string(value) || typeof value === 'number' || typeof value === 'boolean'
+  }
+}
+
+function validFields(value: JsonObject, constraints?: ResultConstraints): boolean {
+  const fields = constraints?.fields
+  if (!strings(value.comment)) return false
+  const fieldNames = Object.keys(value).filter(key => key !== 'comment')
+  if (!value.comment.length && !fieldNames.length) return false
+  if (fields === undefined) return fieldNames.length === 0
+  return fieldNames.every((key) => {
+    if (!Object.hasOwn(fields, key)) return false
+    if (!validFieldValue(fields[key]!, value[key])) return false
+    const enums = constraints?.enums?.[key]
+    if (!enums?.length) return true
+    const items = Array.isArray(value[key]) ? value[key] as unknown[] : [value[key]]
+    return items.every(item => enums.includes(item))
+  })
+}
+
+function validResult(code: ScenarioPrompt, value: JsonObject, constraints?: ResultConstraints): boolean {
+  switch (code) {
+    case 'flows_recommendations':
+      return strings(value.positive_highlights) && Array.isArray(value.advices)
+        && value.positive_highlights.length + value.advices.length > 0
+        && value.advices.every(row => object(row) && nonempty(row.factor) && nonempty(row.advice))
+    case 'landing_ai_site_moderation':
+    case 'landing_markup_site_moderation':
+      return string(value.decision) && ['allow', 'soft_block', 'hard_block'].includes(value.decision)
+        && string(value.category) && MODERATION_CATEGORIES.has(value.category)
+        && (value.decision === 'allow') === (value.category === 'none')
+        && (value.decision === 'soft_block' ? nonempty(value.hint) : value.hint === '')
+    case 'summarize_transcript_v2':
+      return nonempty(value.summary) && (value.data === null || (object(value.data)
+        && nullableString(value.data.theme) && nullableString(value.data.product) && nullableString(value.data.intent)))
+    case 'extract_form_fields':
+      return validFields(value, constraints)
+    case 'dialog_script_selector': {
+      const selection = value.scriptSelection
+      return object(selection) && typeof selection.scriptId === 'number' && Number.isInteger(selection.scriptId) && selection.scriptId > 0
+        && typeof selection.confidence === 'number' && selection.confidence >= 0 && selection.confidence <= 100 && nonempty(selection.rationale)
+        && (!constraints?.scriptIds?.length || constraints.scriptIds.includes(selection.scriptId))
+        && (!constraints?.predefinedScriptId || !constraints.scriptIds?.includes(constraints.predefinedScriptId) || selection.scriptId === constraints.predefinedScriptId)
+    }
+    case 'dialog_quality_scorer':
+      return Array.isArray(value.criteria_scores)
+        && value.criteria_scores.every(row => object(row) && nonempty(row.criterion_name) && (typeof row.met === 'boolean' || row.met === null) && string(row.comment))
+        && (!constraints?.criterionNames || value.criteria_scores.every(row => constraints.criterionNames!.includes(row.criterion_name)))
+        && string(value.recommendations) && Boolean(value.criteria_scores.length || value.recommendations.trim())
+    case 'dialog_quality_criteria_generator':
+      return nullableString(value.name) && nullableString(value.description) && Array.isArray(value.new_criteria)
+        && Boolean(value.new_criteria.length || constraints?.existingCriteria?.length)
+        && value.new_criteria.every(row => object(row) && nonempty(row.name) && nonempty(row.description))
+    case 'call_scoring':
+      return object(value.call_review) && Array.isArray(value.call_review.criteria)
+        && value.call_review.criteria.every(row => object(row) && nonempty(row.criterion) && (typeof row.status === 'boolean' || row.status === null) && string(row.explanation))
+        && string(value.overall_summary) && string(value.recommendations) && Boolean(value.call_review.criteria.length || value.recommendations.trim())
+    case 'client_dialogue_action_extraction':
+      return typeof value.is_client === 'boolean' && Array.isArray(value.actions) && value.actions.length <= 5
+        && (value.is_client || (nonempty(value.reason_if_is_client_false) && !value.actions.length))
+        && value.actions.every(row => object(row) && nonempty(row.title) && row.title.length <= 255
+          && string(row.description) && nullableString(row.responsible_person) && nullableString(row.deadline))
+    case 'meeting_summarization':
+      return Array.isArray(value.call_summary) && value.call_summary.length > 0
+        && value.call_summary.every(row => object(row) && string(row.timestamp)
+          && /^\d{1,3}:\d{2}(?::\d{2})?–\d{1,3}:\d{2}(?::\d{2})?$/.test(row.timestamp)
+          && nonempty(row.title) && nonempty(row.summary))
+    default:
+      return true
+  }
+}
+
+/** Validate the actual structured result after restoring personal data. Never create a stub result. */
+export function validateScenarioResult(code: ScenarioPrompt | undefined, answer: string, constraints?: ResultConstraints): string {
+  if (!code || !SCENARIO_PROMPTS[code].json) return answer
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(answer)
+  } catch {
+    throw new SettingsError(502, 'Invalid scenario JSON')
+  }
+  // Tools AI's caller accepts a flat model response and wraps the criteria for CRM.
+  if (code === 'call_scoring' && object(parsed) && !object(parsed.call_review) && Array.isArray(parsed.criteria)) {
+    parsed = { call_review: { criteria: parsed.criteria }, overall_summary: parsed.overall_summary, recommendations: parsed.recommendations }
+    if (object(parsed) && validResult(code, parsed, constraints)) return JSON.stringify(parsed)
+  }
+  if (code === 'dialog_quality_criteria_generator' && object(parsed) && Array.isArray(parsed.new_criteria)
+    && parsed.new_criteria.every(row => object(row) && nonempty(row.name) && nonempty(row.description))) {
+    const names = new Set(constraints?.existingCriteria?.map(row => row.name.trim().toLowerCase()) ?? [])
+    const descriptions = new Set(constraints?.existingCriteria?.flatMap(row => row.description ? [row.description.trim().toLowerCase()] : []) ?? [])
+    const unique = parsed.new_criteria.filter((row) => {
+      const name = row.name.trim().toLowerCase()
+      const description = row.description.trim().toLowerCase()
+      if (names.has(name) || descriptions.has(description)) return false
+      names.add(name)
+      descriptions.add(description)
+      return true
+    }).slice(0, 10)
+    parsed = { ...parsed, new_criteria: unique }
+    if (object(parsed) && validResult(code, parsed, constraints)) return JSON.stringify(parsed)
+  }
+  if (!object(parsed) || !validResult(code, parsed, constraints)) {
+    throw new SettingsError(502, 'Invalid scenario result')
+  }
+  return answer
+}

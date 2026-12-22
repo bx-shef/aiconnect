@@ -6,8 +6,10 @@ import { loadEncKey } from '../utils/secretCrypto'
 import { ENGINE_CATEGORIES, getSpyMode, listCaptures, portalSegment, spyAccessError, spyCode, spyName } from '../utils/spy'
 import { getScenario, journalSummary, spyFullEnabled } from '../utils/spyJournal'
 import { portalStore, requireFrameUser } from '../utils/requestContext'
+import { assertProductMode } from '../utils/productAccess'
 
 export default defineEventHandler(async (event) => {
+  assertProductMode(event, false)
   const { user } = await requireFrameUser(event)
   const denied = spyAccessError(user.isAdmin, user.portal.domain)
   // The page explains "off" instead of showing an error; a non-admin gets 403.

@@ -5,8 +5,10 @@
 import { spyAccessError } from '../../utils/spy'
 import { exportJournal, getJournalEntry, parseJournalQuery, spyFullEnabled } from '../../utils/spyJournal'
 import { portalStore, requireFrameUser } from '../../utils/requestContext'
+import { assertProductMode } from '../../utils/productAccess'
 
 export default defineEventHandler(async (event) => {
+  assertProductMode(event, false)
   const { user } = await requireFrameUser(event)
   const denied = spyAccessError(user.isAdmin, user.portal.domain)
   if (denied) throw createError({ statusCode: denied.status, statusMessage: denied.message })

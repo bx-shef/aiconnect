@@ -1,0 +1,111 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { checkProductModel, changeProductSettings, getProductSettings } from '../../server/utils/productSettings'
+import { providerBaseUrl } from '../../server/utils/productProvider'
+import { removePortal, saveInstall, productSettingsKey, type KeyValue } from '../../server/utils/tokenStore'
+
+const data = new Map<string, unknown>()
+const kv: KeyValue = {
+  getItem: async key => data.get(key) ?? null,
+  setItem: async (key, value) => void data.set(key, value),
+  removeItem: async key => void data.delete(key)
+}
+
+const secret = 'test-provider-key'
+
+beforeEach(async () => {
+  data.clear()
+  vi.stubEnv('B24_TOKEN_ENC_KEY', 'a'.repeat(64))
+  for (const memberId of ['one', 'two']) {
+    await saveInstall(kv, { memberId, domain: `${memberId}.bitrix24.ru`, accessToken: 'AT', refreshToken: 'RT', expiresIn: 3600, applicationToken: 'app' })
+  }
+})
+
+afterEach(() => vi.unstubAllEnvs())
+
+async function configure() {
+  const connections = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'DeepSeek', provider: 'deepseek', key: secret })
+  const connection = connections.connections[0]!
+  const settings = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'Chat', model: 'deepseek-chat', connectionId: connection.id })
+  return { connection, model: settings.models[0]! }
+}
+
+describe('tenant product settings', () => {
+  it('persists encrypted keys and isolates tenants', async () => {
+    const { connection, model } = await configure()
+    const own = await getProductSettings(kv, 'one')
+    expect(own.defaultTextModelId).toBe(model.id)
+    expect(connection.hasKey).toBe(true)
+    expect(JSON.stringify(own)).not.toContain(secret)
+    expect(JSON.stringify(data.get(productSettingsKey('one')))).not.toContain(secret)
+    expect((await getProductSettings(kv, 'two')).connections).toEqual([])
+    await expect(changeProductSettings(kv, 'two', { action: 'setDefaultModel', id: model.id })).rejects.toMatchObject({ status: 404 })
+    await expect(changeProductSettings(kv, 'one', { action: 'deleteConnection', id: connection.id })).rejects.toMatchObject({ status: 409 })
+  })
+
+  it('requires a new key before changing provider', async () => {
+    const { connection } = await configure()
+    await expect(changeProductSettings(kv, 'one', { action: 'saveConnection', id: connection.id, name: 'OpenAI', provider: 'openai' })).rejects.toMatchObject({ status: 400 })
+    expect((await getProductSettings(kv, 'one')).connections[0]?.provider).toBe('deepseek')
+  })
+
+  it('sends the selected model to the approved endpoint and stores its test outcome', async () => {
+    const { model } = await configure()
+    const send = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: 'AI Connect OK' } }] }))) as unknown as typeof fetch
+    const result = await checkProductModel(kv, 'one', { id: model.id }, send)
+    expect(send).toHaveBeenCalledWith('https://api.deepseek.com/v1/chat/completions', expect.objectContaining({
+      redirect: 'error',
+      headers: expect.objectContaining({ Authorization: `Bearer ${secret}` }),
+      body: expect.stringContaining('"thinking":{"type":"disabled"}')
+    }))
+    expect(result.test).toMatchObject({ ok: true, message: 'AI Connect OK' })
+    expect((await getProductSettings(kv, 'one')).models[0]?.test?.ok).toBe(true)
+  })
+
+  it('deletes settings with the installation', async () => {
+    await configure()
+    await removePortal(kv, 'one')
+    expect(data.has(productSettingsKey('one'))).toBe(false)
+    await expect(getProductSettings(kv, 'one')).rejects.toMatchObject({ status: 409 })
+  })
+
+  it('keeps file extraction as a separate diagnostic connection and does not persist the file contents', async () => {
+    vi.stubEnv('AICONNECT_STAND_EXTRACT_URL', 'https://extract.example.test/secret/v1')
+    const { model } = await configure()
+    const connected = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Files', provider: 'standExtract', key: 'test-extract-key' })
+    const settings = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'File extract', model: 'file-extract', connectionId: connected.connections[1]!.id })
+    const fileModel = settings.models.find(item => item.category === 'file')!
+    expect(settings.defaultTextModelId).toBe(model.id)
+    expect(settings.defaultAudioModelId).toBeNull()
+    expect(JSON.stringify(settings)).not.toContain('extract.example.test')
+    const send = vi.fn(async () => Response.json({ text: 'Synthetic extracted file content' })) as unknown as typeof fetch
+    const result = await checkProductModel(kv, 'one', { id: fileModel.id, file: Buffer.from('synthetic file').toString('base64'), extension: 'txt' }, send)
+    expect(result.test.message).toContain('Synthetic extracted file content')
+    expect(JSON.stringify(data.get(productSettingsKey('one')))).not.toContain('Synthetic extracted file content')
+    await expect(changeProductSettings(kv, 'one', { action: 'setAudioModel', id: fileModel.id })).rejects.toMatchObject({ status: 400 })
+  })
+
+  it('keeps the installation available for retry if settings cleanup fails', async () => {
+    await configure()
+    const failing: KeyValue = {
+      ...kv,
+      removeItem: async (key) => {
+        if (key === productSettingsKey('one')) throw new Error('storage unavailable')
+        await kv.removeItem(key)
+      }
+    }
+    await expect(removePortal(failing, 'one')).rejects.toThrow('storage unavailable')
+    expect((await getProductSettings(kv, 'one')).connections).toHaveLength(1)
+    await removePortal(kv, 'one')
+    expect(data.has(productSettingsKey('one'))).toBe(false)
+  })
+})
+
+describe('provider targets', () => {
+  it('only allows exact approved HTTPS addresses for custom providers', () => {
+    const approved = 'https://api.example.com/v1'
+    expect(providerBaseUrl('custom', approved + '/', approved)).toBe(approved)
+    expect(() => providerBaseUrl('custom', 'https://api.example.com/v2', approved)).toThrow()
+    expect(() => providerBaseUrl('custom', 'http://localhost', 'http://localhost')).toThrow()
+    expect(providerBaseUrl('deepseek', 'https://evil.example')).toBe('https://api.deepseek.com/v1')
+  })
+})

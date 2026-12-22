@@ -1,0 +1,138 @@
+import { PROVIDER_PRESETS, type ProviderKind } from '#shared/productSettings'
+
+export class SettingsError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+  }
+}
+
+/** Custom addresses are explicitly approved by the deployment operator, not by a tenant. */
+function httpsBase(value: string): string {
+  try {
+    const url = new URL(value.trim())
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash) {
+      return url.toString().replace(/\/+$/, '')
+    }
+  } catch { /* rejected below */ }
+  throw new SettingsError(400, 'Укажите корректный адрес HTTPS без логина, пароля и параметров.')
+}
+
+export function providerBaseUrl(kind: ProviderKind, value: string, allowed = process.env.AICONNECT_PROVIDER_URLS ?? ''): string {
+  if (kind !== 'custom') return PROVIDER_PRESETS[kind].baseUrl
+  const url = httpsBase(value)
+  const approved = allowed.split(/[\s,]+/).filter(Boolean).map((s) => {
+    try {
+      return httpsBase(s)
+    } catch {
+      return ''
+    }
+  })
+  if (!approved.includes(url)) throw new SettingsError(400, 'Этот адрес не разрешён сервером AI Connect.')
+  return url
+}
+
+const MAX_REPLY_BYTES = 64 * 1024
+
+export async function readSmallJson(response: Response, maxBytes = MAX_REPLY_BYTES): Promise<unknown> {
+  if (!response.body) return null
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let size = 0
+  let text = ''
+  try {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      size += chunk.value.byteLength
+      if (size > maxBytes) throw new Error('Response too large')
+      text += decoder.decode(chunk.value, { stream: true })
+    }
+    return JSON.parse(text + decoder.decode())
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+}
+
+export interface TextCompletion {
+  kind: ProviderKind
+  baseUrl: string
+  key: string
+  model: string
+  messages: { role: string, content: string }[]
+  maxTokens: number
+  json: boolean
+}
+
+/** A failed completion never exposes upstream response bodies or credentials. */
+export async function completeTextModel(input: TextCompletion, send = fetch, onUsage?: (tokens: number) => void): Promise<string> {
+  const options = input.kind === 'openai'
+    ? { max_completion_tokens: input.maxTokens }
+    : { max_tokens: input.maxTokens, ...(input.kind === 'deepseek' ? { thinking: { type: 'disabled' } } : {}) }
+  const response = await send(`${input.baseUrl}/chat/completions`, {
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(60_000),
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${input.key}` },
+    body: JSON.stringify({
+      model: input.model,
+      messages: input.messages,
+      ...options,
+      ...(input.json ? { response_format: { type: 'json_object' } } : {}),
+      stream: false
+    })
+  })
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {})
+    throw new SettingsError(response.status, `Provider HTTP ${response.status}`)
+  }
+  const body = await readSmallJson(response, 1024 * 1024) as { choices?: { message?: { content?: unknown }, finish_reason?: string }[], usage?: { total_tokens?: unknown } } | null
+  const tokens = body?.usage?.total_tokens
+  if (typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens >= 0) onUsage?.(tokens)
+  const choice = body?.choices?.[0]
+  const answer = choice?.message?.content
+  if (typeof answer !== 'string' || !answer.trim() || choice?.finish_reason === 'length') {
+    throw new SettingsError(502, 'Provider returned an incomplete answer')
+  }
+  if (input.json) {
+    try {
+      const parsed = JSON.parse(answer)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid JSON object')
+    } catch {
+      throw new SettingsError(502, 'Provider returned invalid JSON')
+    }
+  }
+  return answer
+}
+
+/** One real, bounded completion on the explicitly selected model. Never returns upstream errors verbatim. */
+export async function testTextModel(kind: ProviderKind, baseUrl: string, key: string, model: string, send: typeof fetch = fetch): Promise<{ ok: boolean, message: string }> {
+  try {
+    const options = kind === 'openai'
+      ? { max_completion_tokens: 128 }
+      : { max_tokens: 32, ...(kind === 'deepseek' ? { thinking: { type: 'disabled' } } : {}) }
+    const response = await send(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(20_000),
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: 'Reply with exactly: AI Connect OK' }], ...options, stream: false })
+    })
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      const message = response.status === 401 || response.status === 403
+        ? 'Провайдер отклонил API-ключ или доступ к модели.'
+        : response.status === 429
+          ? 'Провайдер ограничил запросы (429).'
+          : response.status === 404
+            ? 'Провайдер не нашёл модель или адрес (404).'
+            : `Провайдер вернул HTTP ${response.status}.`
+      return { ok: false, message }
+    }
+    const body = await readSmallJson(response) as { choices?: { message?: { content?: unknown } }[] } | null
+    const content = body?.choices?.[0]?.message?.content
+    if (typeof content !== 'string' || !content.trim()) return { ok: false, message: 'Модель не вернула текстовый ответ.' }
+    return { ok: true, message: content.split(key).join('[скрыто]').trim().slice(0, 300) }
+  } catch {
+    return { ok: false, message: 'Не удалось получить ответ модели. Проверьте доступность провайдера.' }
+  }
+}

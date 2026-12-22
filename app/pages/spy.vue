@@ -107,7 +107,7 @@ const downloadJournal = () => run(async () => {
 
 onMounted(async () => {
   if (!await b24.init()) return
-  b24.getOrThrow().parent.setTitle('Шпион протокола')
+  b24.getOrThrow().parent.setTitle('Запись запросов BitrixGPT')
   try {
     isAdmin.value = isPortalAdmin(await b24.call<unknown>('profile'), b24.getOrThrow().auth.isAdmin)
   } catch (e) {
@@ -122,12 +122,12 @@ onMounted(async () => {
   <InPortalGate>
     <div class="p-4 sm:p-6 max-w-4xl mx-auto space-y-4">
       <h1 class="text-xl font-semibold">
-        Шпион протокола
+        Запись запросов BitrixGPT
       </h1>
       <p>
         Регистрирует тестовых провайдеров «TEST …» во всех категориях BitrixGPT. Выберите такого
         провайдера в настройках BitrixGPT и сделайте запрос в портале — здесь появится, что прислал
-        Битрикс24. Модели за шпионом нет: он отвечает ошибкой (или тестовым текстом).
+        Битрикс24. Тестовый движок возвращает ошибку или контрольный ответ.
       </p>
 
       <B24Alert
@@ -147,8 +147,8 @@ onMounted(async () => {
       <B24Alert
         v-if="state && !state.enabled"
         color="air-primary-warning"
-        title="Шпион выключен для этого портала"
-        description="Шпион — инструмент разработки: он работает только на тестовых порталах из переменной B24_SPY_PORTALS на сервере приложения (docs/DEPLOY.md)."
+        title="Запись запросов недоступна на этом портале"
+        description="Запись запросов работает только на тестовых порталах из переменной B24_SPY_PORTALS на сервере приложения (docs/DEPLOY.md)."
         data-testid="spy-disabled"
       />
 
@@ -240,7 +240,7 @@ onMounted(async () => {
           <p class="text-sm mb-2">
             Сейчас: <b data-testid="spy-mode">{{ state.mode === 'echo' ? 'тестовым текстом' : 'ошибкой' }}</b>.
             Ошибка возвращает порталу списанный лимит; тестовый текст показывает, как портал принимает
-            успешный ответ (для категории image всё равно ошибка — картинок у шпиона нет).
+            успешный ответ (для категории image всё равно ошибка — тестовый движок не генерирует изображения).
           </p>
           <div class="flex flex-wrap gap-2">
             <B24Button

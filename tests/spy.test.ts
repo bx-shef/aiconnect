@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { engineState, parseEngineList, registerParams, registerPlan, unregisterPlan, type SpyEngine } from '~/utils/spy'
+import { engineState, executeRegistrationPlan, parseEngineList, registerParams, registerPlan, unregisterPlan, type SpyEngine } from '~/utils/spy'
 
 const engine = (category: string, url = `https://app.example.com/api/engine/x.y/${category}`): SpyEngine =>
   ({ category, code: `sh_aiconnect_spy_${category}`, name: `TEST ${category}`, completionsUrl: url })
@@ -48,5 +48,19 @@ describe('registration plan', () => {
   it('unregister only what is there', () => {
     const registered = [{ code: text.code, category: 'text', completions_url: 'https://old/x' }]
     expect(unregisterPlan([text, call], registered)).toEqual([{ method: 'ai.engine.unregister', params: { code: text.code } }])
+  })
+
+  it('refreshes the list after a partially applied registration plan', async () => {
+    let actual = [{ code: text.code, category: 'text', completions_url: 'https://old/x' }]
+    let displayed = [...actual]
+    const plan = registerPlan([text], displayed)
+    await expect(executeRegistrationPlan(plan, async (call) => {
+      if (call.method === 'ai.engine.unregister') actual = []
+      else throw new Error('registration rejected')
+    }, async () => {
+      displayed = [...actual]
+    })).rejects.toThrow('registration rejected')
+    expect(engineState(text, displayed)).toBe('absent')
+    expect(registerPlan([text], displayed).map(item => item.method)).toEqual(['ai.engine.register'])
   })
 })

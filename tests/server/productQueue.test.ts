@@ -1,0 +1,266 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { changeProductSettings, getProductSettings } from '../../server/utils/productSettings'
+import { enqueueProductRequest, enqueueTextRequest, processTextJob, productJobSummary } from '../../server/utils/productQueue'
+import { productJobsKey, removePortal, saveInstall, type KeyValue } from '../../server/utils/tokenStore'
+
+const data = new Map<string, unknown>()
+const kv: KeyValue = {
+  getItem: async key => data.get(key) ?? null,
+  setItem: async (key, value) => void data.set(key, value),
+  removeItem: async key => void data.delete(key)
+}
+const callback = 'https://one.bitrix24.ru/ai/callback?token=callback-secret'
+const errorCallback = 'https://one.bitrix24.ru/ai/error?token=error-secret'
+const request = (extra = {}) => JSON.stringify({
+  prompt: 'Напиши сообщение Иванову Ивану Ивановичу, телефон +375291234567',
+  payload_role: 'Ответь коротко',
+  callbackUrl: callback,
+  errorCallbackUrl: errorCallback,
+  ttl: 300,
+  ...extra
+})
+
+beforeEach(async () => {
+  data.clear()
+  vi.stubEnv('B24_TOKEN_ENC_KEY', 'a'.repeat(64))
+  await saveInstall(kv, { memberId: 'one', domain: 'one.bitrix24.ru', accessToken: 'AT', refreshToken: 'RT', expiresIn: 3600, applicationToken: 'app' })
+  const settings = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'DeepSeek', provider: 'deepseek', key: 'provider-secret' })
+  await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'Flash', model: 'deepseek-flash', connectionId: settings.connections[0]!.id })
+})
+
+afterEach(() => vi.unstubAllEnvs())
+
+describe('durable product queue', () => {
+  it('persists an encrypted, deduplicated request before accepting it', async () => {
+    const one = await enqueueTextRequest(kv, 'one', request())
+    const two = await enqueueTextRequest(kv, 'one', request())
+    expect(one).toBe(two)
+    expect(await productJobSummary(kv, 'one')).toHaveLength(1)
+    const storage = JSON.stringify(data.get(productJobsKey('one')))
+    expect(storage).not.toMatch(/Иванов|callback-secret|375291234567/)
+    await expect(enqueueTextRequest(kv, 'one', request({ callbackUrl: 'https://other.bitrix24.ru/callback' }))).rejects.toMatchObject({ status: 400 })
+  })
+
+  it('masks PII and retries a callback without calling the model again', async () => {
+    const calls: string[] = []
+    let callbacks = 0
+    const send = (async (url: string, init: RequestInit) => {
+      calls.push(url)
+      if (url.includes('deepseek.com')) {
+        expect(init.body).not.toContain('375291234567')
+        expect(init.body).not.toContain('Иванов')
+        return Response.json({ choices: [{ message: { content: 'Телефон: [ТЕЛЕФОН_1]' }, finish_reason: 'stop' }] })
+      }
+      expect(url).toBe(callback)
+      expect(JSON.parse(String(init.body))).toEqual({ result: 'Телефон: +375291234567' })
+      callbacks++
+      return new Response(null, { status: callbacks === 1 ? 503 : 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request())
+    await processTextJob(kv, 'one', send)
+    expect((await productJobSummary(kv, 'one'))[0]?.state).toBe('callback')
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    await processTextJob(kv, 'one', send, Date.now() + 7000)
+    expect(calls.filter(url => url.includes('deepseek.com'))).toHaveLength(1)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'delivered', modelAttempts: 1, callbackAttempts: 2, outcome: 'success' })
+    expect(JSON.stringify(data.get(productJobsKey('one')))).not.toContain('payload')
+  })
+
+  it('retains completed journal metadata after the callback TTL and records reported tokens', async () => {
+    vi.useFakeTimers()
+    try {
+      const send = (async (url: string) => url.includes('deepseek.com')
+        ? Response.json({ choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }], usage: { total_tokens: 12 } })
+        : new Response(null, { status: 200 })) as typeof fetch
+      const id = await enqueueTextRequest(kv, 'one', request({ ttl: 5 }))
+      await processTextJob(kv, 'one', send)
+      await processTextJob(kv, 'one', send)
+      vi.setSystemTime(Date.now() + 10_000)
+      await processTextJob(kv, 'one', send)
+      expect(await productJobSummary(kv, 'one')).toEqual([expect.objectContaining({ id, state: 'delivered', totalTokens: 12, finishedAt: expect.any(Number) })])
+      expect(JSON.stringify(data.get(productJobsKey('one')))).not.toContain('payload')
+      vi.setSystemTime(Date.now() + 8 * 86400_000)
+      await processTextJob(kv, 'one', send)
+      expect(await productJobSummary(kv, 'one')).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('delivers an error callback after provider failure', async () => {
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) return new Response(null, { status: 401 })
+      expect(url).toBe(errorCallback)
+      expect(JSON.parse(String(init.body))).toMatchObject({ api_request_completed: true, code: 503 })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request())
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'delivered', outcome: 'error' })
+  })
+
+  it('clears the queue on uninstall', async () => {
+    await enqueueTextRequest(kv, 'one', request())
+    await removePortal(kv, 'one')
+    expect(data.has(productJobsKey('one'))).toBe(false)
+  })
+
+  it('does not let a late provider answer modify a replacement job with the same callback', async () => {
+    vi.useFakeTimers()
+    try {
+      let started!: () => void
+      let release!: (response: Response) => void
+      const entered = new Promise<void>((resolve) => {
+        started = resolve
+      })
+      const response = new Promise<Response>((resolve) => {
+        release = resolve
+      })
+      const send = vi.fn(async () => {
+        started()
+        return response
+      }) as typeof fetch
+      const first = await enqueueTextRequest(kv, 'one', request({ ttl: 1 }))
+      const pending = processTextJob(kv, 'one', send)
+      await entered
+      vi.setSystemTime(Date.now() + 2000)
+      const second = await enqueueTextRequest(kv, 'one', request())
+      expect(second).not.toBe(first)
+      release(Response.json({ choices: [{ message: { content: 'Old result' }, finish_reason: 'stop' }] }))
+      await pending
+      expect(await productJobSummary(kv, 'one')).toEqual([expect.objectContaining({ id: second, state: 'queued', modelAttempts: 0 }), expect.objectContaining({ id: first, state: 'failed', outcome: 'error' })])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('recovers an interrupted provider attempt using an error callback without rerunning the model', async () => {
+    await enqueueTextRequest(kv, 'one', request())
+    const recorded = data.get(productJobsKey('one')) as { state: string, modelAttempts: number }[]
+    recorded[0]!.state = 'requesting'
+    recorded[0]!.modelAttempts = 1
+    const send = vi.fn(async (url: string, init: RequestInit) => {
+      expect(url).toBe(errorCallback)
+      expect(JSON.parse(String(init.body))).toMatchObject({ api_request_completed: true })
+      return new Response(null, { status: 200 })
+    }) as unknown as typeof fetch
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'delivered', modelAttempts: 1, outcome: 'error' })
+  })
+
+  it('routes only confirmed prompt codes to the saved scenario model and falls back for ordinary text', async () => {
+    const own = await getProductSettings(kv, 'one')
+    const updated = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'Pro', model: 'deepseek-v4-pro', connectionId: own.connections[0]!.id })
+    await changeProductSettings(kv, 'one', { action: 'setScenarioModel', scenario: 'flows', id: updated.models[1]!.id })
+    const chosen: string[] = []
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) {
+        const input = JSON.parse(String(init.body))
+        chosen.push(input.model)
+        const content = input.model === 'deepseek-v4-pro'
+          ? JSON.stringify({ positive_highlights: ['Все задачи завершены'], advices: [] })
+          : 'Обычный текст'
+        return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] })
+      }
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'flows_recommendations' }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'text', payload_raw: 'flows_recommendations', callbackUrl: callback + '2' }))
+    await processTextJob(kv, 'one', send)
+    expect(chosen).toEqual(['deepseek-v4-pro', 'deepseek-flash'])
+    expect((await productJobSummary(kv, 'one')).some(job => job.scenario === 'flows' && job.model === 'deepseek-v4-pro')).toBe(true)
+    await changeProductSettings(kv, 'one', { action: 'deleteModel', id: updated.models[1]!.id })
+    expect((await getProductSettings(kv, 'one')).textRoutes).toEqual({})
+  })
+
+  it('sends an error callback when a structured scenario result has the wrong shape', async () => {
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) return Response.json({ choices: [{ message: { content: '{"text":"Generic answer"}' }, finish_reason: 'stop' }] })
+      expect(url).toBe(errorCallback)
+      expect(JSON.parse(String(init.body))).toMatchObject({ api_request_completed: true })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'landing_ai_site_moderation' }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered' })
+  })
+
+  it('routes audio to a separate ASR model and never sends the signed file URL to the provider', async () => {
+    vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://asr.example.test/private/v1')
+    const added = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', key: 'asr-key' })
+    const configured = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'ASR', model: 'large-v3-turbo', connectionId: added.connections[1]!.id })
+    const modelId = configured.models.find(model => model.category === 'audio')!.id
+    expect(configured.defaultAudioModelId).toBe(modelId)
+    expect(configured.defaultTextModelId).not.toBe(modelId)
+    expect(JSON.stringify(configured)).not.toContain('asr.example.test')
+    await expect(changeProductSettings(kv, 'one', { action: 'setDefaultModel', id: modelId })).rejects.toMatchObject({ status: 400 })
+    await expect(changeProductSettings(kv, 'one', { action: 'setScenarioModel', scenario: 'flows', id: modelId })).rejects.toMatchObject({ status: 400 })
+    const media = 'https://cdn-ru.bitrix24.ru/private/audio.mp3'
+    const body = JSON.stringify({
+      payload_provider: 'audio', prompt: { file: media, fileExtension: 'mp3', fields: { type: 'audio/mpeg' } },
+      payload_markers: { language: 'Русский' }, callbackUrl: callback, errorCallbackUrl: errorCallback, ttl: 120
+    })
+    const send = (async (url: string, init: RequestInit) => {
+      if (url === media) {
+        expect(init.headers).toBeUndefined()
+        return new Response(Uint8Array.from([0x49, 0x44, 0x33, 0, 0]), { headers: { 'Content-Type': 'audio/mpeg' } })
+      }
+      if (url.includes('asr.example.test')) {
+        const form = init.body as FormData
+        expect(form.get('model')).toBe('large-v3-turbo')
+        expect(form.get('file')).toBeInstanceOf(Blob)
+        expect(form.get('url')).toBeNull()
+        expect(init.headers).toMatchObject({ Authorization: 'Bearer asr-key' })
+        return Response.json({ text: 'Реальная форма ответа' })
+      }
+      expect(url).toBe(callback)
+      expect(JSON.parse(String(init.body))).toEqual({ result: 'Реальная форма ответа' })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueProductRequest(kv, 'one', body, 'audio')
+    expect(JSON.stringify(data.get(productJobsKey('one')))).not.toContain(media)
+    // A process stopped while downloading may safely resume without charging a second model call.
+    const jobs = data.get(productJobsKey('one')) as { state: string, modelAttempts: number }[]
+    jobs[0]!.state = 'downloading'
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ category: 'audio', model: 'large-v3-turbo', state: 'delivered', modelAttempts: 1 })
+  })
+
+  it('keeps the previous five-minute TTL for text without ttl', async () => {
+    const at = Date.now()
+    await enqueueTextRequest(kv, 'one', request({ ttl: undefined }), at)
+    const job = (data.get(productJobsKey('one')) as { expiresAt: number }[])[0]!
+    expect(job.expiresAt - at).toBe(300_000)
+  })
+
+  it('returns the call transcription structure, including timestamps, via the product callback', async () => {
+    vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://asr.example.test/private/v1')
+    const added = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', key: 'asr-key' })
+    await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'ASR', model: 'large-v3-turbo', connectionId: added.connections[1]!.id })
+    const media = 'https://cdn-ru.bitrix24.ru/private/call.mp4'
+    const send = (async (url: string, init: RequestInit) => {
+      if (url === media) return new Response(Uint8Array.from(Buffer.from('00000018667479706d703432', 'hex')), { headers: { 'Content-Type': 'video/mp4' } })
+      if (url.includes('asr.example.test')) {
+        return Response.json({ text: 'Test', language: 'english', segments: [{ text: 'Test', start: 2, end: 4 }] })
+      }
+      expect(url).toBe(callback)
+      const result = JSON.parse(JSON.parse(String(init.body)).result)
+      expect(result).toEqual({ transcriptions: [{ user_id: 0, start_time_formatted: '00:02', end_time_formatted: '00:04', text: 'Test' }], language: 'en' })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueProductRequest(kv, 'one', JSON.stringify({
+      payload_provider: 'audio', prompt: { file: media, fields: { type: 'audio/mp4' } },
+      callbackUrl: callback, errorCallbackUrl: errorCallback
+    }), 'call')
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ category: 'call', trackCount: 1, state: 'delivered' })
+  })
+})

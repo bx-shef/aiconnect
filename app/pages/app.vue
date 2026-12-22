@@ -1,13 +1,28 @@
 <script setup lang="ts">
+import PortalFooter from '~/components/PortalFooter.vue'
 // Главная страница приложения в портале (пункт «Приложения» → aiconnect): что это и в каком
 // состоянии. Администратору — настройки именно текущего портала из проверенной серверной записи.
 import { isPortalAdmin } from '~/utils/profile'
 import { serverCheckFailure, serverProblems, type ServerProblem } from '~/utils/serverHealth'
 import { ApiError } from '~/composables/useApi'
+import { productModeEnabled, type ProductSettingsView } from '#shared/productSettings'
 
 const b24 = useB24()
+const router = useRouter()
+const opening = ref(false)
+const sliderRouted = useState('aiconnect-slider-routed', () => false)
+async function openSettings() {
+  if (opening.value) return
+  opening.value = true
+  try {
+    if (!await b24.openPage('aiconnect-settings', 'AI Connect — настройки')) await router.push('/settings')
+  } finally { opening.value = false }
+}
 const confirmation = useInstallConfirmation()
 const api = useApi()
+const config = useRuntimeConfig()
+const product = computed(() => productModeEnabled(config.public.productMode))
+const settings = ref<ProductSettingsView>()
 const installStatus = ref<'confirmed' | 'pending'>()
 const isAdmin = ref(false)
 const loadError = ref('')
@@ -32,7 +47,13 @@ async function checkServer(): Promise<void> {
 
 onMounted(async () => {
   if (!await b24.init()) return
-  b24.getOrThrow().parent.setTitle('aiconnect')
+  const target = b24.sliderPlace()
+  if (!sliderRouted.value && (target === 'aiconnect-settings' || target === 'aiconnect-help')) {
+    sliderRouted.value = true
+    await router.replace(target === 'aiconnect-settings' ? '/settings' : { path: '/help', query: { section: b24.sliderOption('section') } })
+    return
+  }
+  b24.getOrThrow().parent.setTitle('AI Connect')
   try {
     isAdmin.value = isPortalAdmin(await b24.call<unknown>('profile'), b24.getOrThrow().auth.isAdmin)
   } catch (e) {
@@ -42,6 +63,11 @@ onMounted(async () => {
     // Wait for a pending installation before diagnosing its configuration.
     installStatus.value = await confirmation.check()
     await checkServer()
+    if (product.value) {
+      try {
+        settings.value = await api.get<ProductSettingsView>('/api/settings', 5000)
+      } catch { /* configuration diagnostics are displayed above */ }
+    }
   }
 })
 </script>
@@ -50,12 +76,15 @@ onMounted(async () => {
   <InPortalGate>
     <div class="p-4 sm:p-6 max-w-3xl mx-auto space-y-4">
       <h1 class="text-xl font-semibold">
-        aiconnect
+        AI Connect
       </h1>
-      <p>
+      <p v-if="product">
+        Подключайте собственные AI-модели к Битрикс24. Администратор управляет подключениями, моделями и сценариями.
+      </p>
+      <p v-else>
         Приложение подключает вашу собственную AI-модель (ваш API-ключ) к BitrixGPT: она появится
         в списках выбора модели в настройках BitrixGPT. Подключение провайдеров — в следующих версиях;
-        пока администратору доступен шпион протокола — он показывает, что присылает BitrixGPT.
+        пока администратору доступен запись запросов BitrixGPT.
       </p>
 
       <B24Alert
@@ -102,9 +131,23 @@ onMounted(async () => {
         data-testid="app-server-check-message"
       />
       <B24Button
-        v-if="isAdmin"
+        v-if="isAdmin && product"
         color="air-primary"
-        label="Шпион протокола"
+        label="Открыть настройки"
+        :disabled="opening"
+        data-testid="app-settings"
+        @click="openSettings"
+      />
+      <p
+        v-if="product && isAdmin && settings"
+        class="text-sm text-(--ui-color-base-2)"
+      >
+        Подключений: {{ settings.connections.length }} · Моделей: {{ settings.models.length }}
+      </p>
+      <B24Button
+        v-if="isAdmin && !product"
+        color="air-primary"
+        label="Запись запросов BitrixGPT"
         to="/spy"
         data-testid="app-spy"
       />
@@ -114,6 +157,7 @@ onMounted(async () => {
         title="Не удалось узнать, кто открыл приложение"
         :description="loadError"
       />
+      <PortalFooter />
     </div>
   </InPortalGate>
 </template>

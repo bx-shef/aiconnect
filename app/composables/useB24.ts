@@ -51,5 +51,30 @@ export function useB24() {
     return unwrapCallResult<T>(method, await getOrThrow().actions.v2.call.make({ method, params }))
   }
 
-  return { ready, init, get, getOrThrow, call }
+  function sliderOption(name: string): string | undefined {
+    let options: unknown = frame?.placement?.options
+    if (typeof options === 'string') {
+      try {
+        options = JSON.parse(options)
+      } catch { options = null }
+    }
+    const values = options && typeof options === 'object' ? Object.entries(options) : []
+    const place = values.find(([key]) => key.toLowerCase() === name)?.[1]
+    if (typeof place === 'string' && place.trim()) return place.trim()
+    if (!import.meta.client) return undefined
+    return [...new URLSearchParams(window.location.search)].find(([key]) => [name, 'bx24_' + name].includes(key.toLowerCase()))?.[1]
+  }
+
+  async function openPage(place: 'aiconnect-settings' | 'aiconnect-help', title: string, section?: string): Promise<boolean> {
+    const active = await init()
+    if (!active) return false
+    try {
+      await active.slider.openSliderAppPage({ place, bx24_width: 1180, bx24_title: title, ...(section ? { section } : {}) })
+      return true
+    } catch { return false }
+  }
+
+  const sliderPlace = () => sliderOption('place')
+
+  return { ready, init, get, getOrThrow, call, sliderPlace, sliderOption, openPage }
 }
