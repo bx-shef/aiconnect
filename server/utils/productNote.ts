@@ -1,0 +1,86 @@
+import { createHash, createHmac } from 'node:crypto'
+import { HELP_ARTICLES } from '#shared/helpArticles'
+import { getPortal, productNoteKey, productSettingsKey, type KeyValue } from './tokenStore'
+import { withKeyLock } from './keyLock'
+import type { RestV3Call } from './b24Client'
+
+const COLLECTION_NAME = 'AI Connect — справка'
+interface NoteState {
+  collectionId?: number
+  articles: Record<string, number>
+}
+interface CollectionItem { id: number, name: string, isArchived?: boolean, accessLevel?: string }
+interface TreeItem { id: number, title: string }
+
+const keyFor = (memberId: string, operation: string) => createHash('sha256').update('aiconnect-note|' + memberId + '|' + operation).digest('hex')
+function articleMarker(memberId: string, collectionId: number, section: string): string {
+  const secret = process.env.B24_TOKEN_ENC_KEY
+  if (!secret) throw new Error('Missing server encryption key')
+  return 'AI Connect — код комплекта: ' + createHmac('sha256', secret).update(memberId.toLowerCase() + '|' + collectionId + '|' + section).digest('hex')
+}
+
+async function ownedArticle(call: RestV3Call, memberId: string, collectionId: number, section: string, id: number): Promise<boolean> {
+  const content = await call('note.document.content.get', { id }) as { item?: { markdown?: unknown } }
+  return typeof content?.item?.markdown === 'string' && content.item.markdown.includes(articleMarker(memberId, collectionId, section))
+}
+
+const validId = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+
+export async function getProductNote(kv: KeyValue, memberId: string): Promise<NoteState> {
+  return (await kv.getItem(productNoteKey(memberId)) as NoteState | null) ?? { articles: {} }
+}
+
+/** Install help in this portal. Persist progress after each successful write and adopt the named collection after reinstall. */
+export async function ensureProductNote(kv: KeyValue, memberId: string, call: RestV3Call): Promise<NoteState> {
+  await withKeyLock(productSettingsKey(memberId), async () => {
+    if (!await getPortal(kv, memberId)) throw new Error('Portal installation is missing')
+    const state = await getProductNote(kv, memberId)
+
+    if (!state.collectionId) {
+      const found: CollectionItem[] = []
+      let afterCursor: unknown = undefined
+      for (let page = 0; page < 20; page++) {
+        const result = await call('note.collection.list', { pagination: { limit: 50, ...(afterCursor ? { afterCursor } : {}) } }) as { items?: CollectionItem[], nextCursor?: unknown }
+        if (!Array.isArray(result?.items)) throw new Error('Invalid Note collection response')
+        found.push(...result.items.filter(item => item.name === COLLECTION_NAME && !item.isArchived && validId(item.id)))
+        afterCursor = result.nextCursor
+        if (!afterCursor) break
+        if (page === 19) throw new Error('Note collection list is too large')
+      }
+      if (found.length > 1) throw new Error('Multiple AI Connect knowledge bases found')
+      if (found[0]) {
+        if (found[0].accessLevel !== 'full') throw new Error('The existing knowledge base is not writable')
+        const tree = await call('note.document.tree.list', { collectionId: found[0].id }) as { items?: TreeItem[], truncated?: boolean }
+        if (!Array.isArray(tree?.items) || tree.truncated) throw new Error('Invalid Note document tree')
+        const first = tree.items.find(item => item.title === HELP_ARTICLES[0]!.label && validId(item.id))
+        if (!first || !await ownedArticle(call, memberId, found[0].id, HELP_ARTICLES[0]!.value, first.id)) throw new Error('Existing collection is not owned by AI Connect')
+        state.collectionId = found[0].id
+      } else {
+        const result = await call('note.collection.add', { fields: { name: COLLECTION_NAME } }, keyFor(memberId, 'collection')) as { item?: CollectionItem }
+        if (!validId(result?.item?.id)) throw new Error('Invalid Note collection creation response')
+        state.collectionId = result.item.id
+      }
+      await kv.setItem(productNoteKey(memberId), state)
+    }
+
+    const result = await call('note.document.tree.list', { collectionId: state.collectionId }) as { items?: TreeItem[], truncated?: boolean }
+    if (!Array.isArray(result?.items) || result.truncated) throw new Error('Invalid or truncated Note document tree')
+    for (const article of HELP_ARTICLES) {
+      const previousId = state.articles[article.value]
+      if (validId(previousId) && result.items.some(item => item.id === previousId)) continue
+      const match = result.items.filter(item => item.title === article.label && validId(item.id))
+      if (match.length > 1) throw new Error('Duplicate help articles in Note')
+      if (match[0]) {
+        if (!await ownedArticle(call, memberId, state.collectionId!, article.value, match[0].id)) throw new Error('Existing article is not owned by AI Connect')
+        state.articles[article.value] = match[0].id
+      } else {
+        const markdown = article.content + '\n\n' + articleMarker(memberId, state.collectionId!, article.value)
+        const created = await call('note.document.add', { fields: { collectionId: state.collectionId, title: article.label, markdown } }, keyFor(memberId, state.collectionId + ':' + article.value + ':' + (previousId ?? 'first'))) as { item?: TreeItem }
+        if (!validId(created?.item?.id)) throw new Error('Invalid Note document creation response')
+        state.articles[article.value] = created.item.id
+      }
+      await kv.setItem(productNoteKey(memberId), state)
+    }
+  })
+  return getProductNote(kv, memberId)
+}

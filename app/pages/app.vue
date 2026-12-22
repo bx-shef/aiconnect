@@ -20,6 +20,7 @@ async function openSettings() {
 }
 const confirmation = useInstallConfirmation()
 const api = useApi()
+const noteError = ref('')
 const config = useRuntimeConfig()
 const product = computed(() => productModeEnabled(config.public.productMode))
 const settings = ref<ProductSettingsView>()
@@ -66,6 +67,9 @@ onMounted(async () => {
     if (product.value) {
       try {
         settings.value = await api.get<ProductSettingsView>('/api/settings', 5000)
+        void api.post('/api/settings/note', {}).catch((error) => {
+          noteError.value = error instanceof Error ? error.message : 'Не удалось установить справку Note.'
+        })
       } catch { /* configuration diagnostics are displayed above */ }
     }
   }
@@ -129,6 +133,11 @@ onMounted(async () => {
         color="air-primary-warning"
         :title="serverCheckMessage"
         data-testid="app-server-check-message"
+      />
+      <B24Alert
+        v-if="noteError"
+        color="air-primary-warning"
+        :title="noteError"
       />
       <B24Button
         v-if="isAdmin && product"

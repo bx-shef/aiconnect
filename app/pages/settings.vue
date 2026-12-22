@@ -35,6 +35,7 @@ type Section = typeof sections[number]['id']
 const route = useRoute()
 const b24 = useB24()
 const api = useApi()
+const noteError = ref('')
 const open = ref(false)
 const config = useRuntimeConfig()
 const product = computed(() => productModeEnabled(config.public.productMode))
@@ -77,7 +78,7 @@ const operationGroups: { title: string, scenarios: TextScenario[] }[] = [
   { title: 'Потоки и сайты', scenarios: ['flows', 'sites'] },
   { title: 'Видеовстречи', scenarios: ['meetings'] }
 ]
-const scenarioOptions = computed(() => [{ value: 'default', label: 'По умолчанию' + (textModels.value.find(item => item.id === state.value?.defaultTextModelId) ? ' (' + textModels.value.find(item => item.id === state.value?.defaultTextModelId)!.name + ')' : '') }, ...textOptions.value.slice(1)])
+const scenarioOptions = computed(() => [{ value: 'default', label: 'Модель по умолчанию' + (textModels.value.find(item => item.id === state.value?.defaultTextModelId) ? ' (' + textModels.value.find(item => item.id === state.value?.defaultTextModelId)!.name + ')' : '') }, ...textOptions.value.slice(1)])
 const audioOptions = computed(() => [{ value: 'none', label: 'Не выбрана' }, ...audioModels.value.map(item => ({ value: item.id, label: item.name }))])
 const connectionOptions = computed(() => state.value?.connections.map(item => ({ value: item.id, label: item.name })) ?? [])
 const license = ref<{ mode: string, required: boolean, hasKey: boolean, agreementUrl: string, agreementReady?: boolean, agreementVersion?: string, agreementPending?: string, expiresAt?: number | null }>()
@@ -184,6 +185,9 @@ async function load() {
     if (!product.value || !await b24.init()) return
     b24.getOrThrow().parent.setTitle('AI Connect — настройки')
     state.value = await api.get<ProductSettingsView>('/api/settings', 5000)
+    void api.post('/api/settings/note', {}).catch((error) => {
+      noteError.value = error instanceof Error ? error.message : 'Не удалось установить справку Note.'
+    })
     await Promise.all([loadEngine(), loadExtras()])
   } catch (e) {
     error.value = e instanceof ApiError && e.status === 403 ? 'Настройки доступны только администратору.' : 'Не удалось загрузить настройки. Проверьте установку приложения.'
@@ -313,7 +317,7 @@ function selectSampleTest(item: ModelView, event: Event) {
   input.value = ''
 }
 
-const configuredModelLabel = (item: ModelView) => item.category === 'audio' ? 'Распознавание речи' : item.category === 'file' ? 'Документы и изображения' : 'Текстовые задачи'
+const configuredModelLabel = (item: ModelView) => item.category === 'audio' ? 'Распознавание речи' : item.category === 'file' ? 'Документы и изображения' : 'Текстовые операции'
 const goToModel = async () => {
   await nextTick()
   document.getElementById('model-editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -446,6 +450,11 @@ onMounted(async () => {
               <B24Skeleton class="h-8 w-48" />
               <B24Skeleton class="h-32 w-full" />
             </div>
+            <B24Alert
+              v-if="noteError"
+              color="air-primary-warning"
+              :title="noteError"
+            />
             <B24Alert
               v-if="error"
               color="air-primary-alert"

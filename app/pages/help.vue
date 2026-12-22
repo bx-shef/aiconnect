@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PortalFooter from '~/components/PortalFooter.vue'
-import { HELP_ARTICLES as articles } from '~/utils/helpArticles'
+import { HELP_ARTICLES as articles } from '#shared/helpArticles'
 
 const b24 = useB24()
 const route = useRoute()
@@ -32,7 +32,7 @@ async function back() {
           type="single"
         >
           <template #body="{ item }">
-            <p class="leading-relaxed">
+            <p class="whitespace-pre-line leading-relaxed">
               {{ item.content }}
             </p>
           </template>

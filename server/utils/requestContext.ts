@@ -3,7 +3,7 @@
 // отдельно от чистых модулей, которые покрыты юнит-тестами.
 
 import type { H3Event } from 'h3'
-import { makeFrameCall, appForPortal, type RestCall } from './b24Client'
+import { makeFrameCall, makeFrameV3Call, appForPortal, type RestCall, type RestV3Call } from './b24Client'
 import { extractFrameAuth, verifyFrame, type FrameUser } from './frameAuth'
 import { SlidingWindow } from './rateLimit'
 import { FRAME_CHECKS_PER_IP, ipBucketKey, pickClientIp } from './requestLimits'
@@ -25,6 +25,7 @@ export interface RequestContext {
   user: FrameUser
   /** REST от имени пользователя фрейма — его права. */
   frameCall: RestCall
+  frameCallV3: RestV3Call
 }
 
 /** Проверяет фрейм-токен запроса (зовут `/api/spy`). Бросает h3-ошибку с кодом, если пустить нельзя. */
@@ -43,5 +44,5 @@ export async function requireFrameUser(event: H3Event): Promise<RequestContext> 
     allowLiveCheck: () => frameCheckWindows.take([[`fv:${ipBucketKey(ip)}`, FRAME_CHECKS_PER_IP]])
   })
   if (!verdict.ok) throw createError({ statusCode: verdict.status, statusMessage: verdict.error })
-  return { user: verdict.user, frameCall: makeFrameCall(auth.domain, auth.accessToken, creds) }
+  return { user: verdict.user, frameCall: makeFrameCall(auth.domain, auth.accessToken, creds), frameCallV3: (method, params, key) => makeFrameV3Call(auth.domain, auth.accessToken, creds)(method, params, key) }
 }
