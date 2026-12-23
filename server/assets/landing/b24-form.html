@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer-when-downgrade">
+<title>Заявка на тест AI Connect</title>
+<style>*{box-sizing:border-box}html,body{margin:0;padding:0;background-color:transparent}</style>
+</head>
+<body>
+<script>
+(function () {
+  var product = 'shef.aiconnect'
+  var type = 'trial'
+  var url = new URL(location.href)
+  // Only the fixed product/type are kept in the query for CRM attribution via Referer.
+  url.search = new URLSearchParams({ product: product, type: type }).toString()
+  try { history.replaceState(null, '', url.pathname + url.search) } catch (e) {}
+
+  var consent = false
+  try { consent = Boolean(window.parent.BxConsent && window.parent.BxConsent.granted()) } catch (e) {}
+  if (!consent) {
+    window.b24Tracker = window.b24Tracker || {}
+    window.b24Tracker.guest = { getTrace: function () { return null }, setGid: function () {} }
+    try {
+      [window.localStorage, window.sessionStorage].forEach(function (storage) {
+        Object.keys(storage).filter(function (key) { return /^b24_crm_guest_/.test(key) })
+          .forEach(function (key) { storage.removeItem(key) })
+      })
+    } catch (e) {}
+  }
+
+  window.addEventListener('b24:form:init', function (event) {
+    var form = event && event.detail && event.detail.object
+    if (!form || typeof form.setProperty !== 'function') return
+    form.setProperty('product', product)
+    form.setProperty('type', type)
+    form.setProperty('param_product', product)
+    form.setProperty('param_type', type)
+  })
+  var marker = document.createElement('script')
+  marker.setAttribute('data-b24-form', 'inline/5/8i8drp')
+  marker.setAttribute('data-skip-moving', 'true')
+  document.body.appendChild(marker)
+  var loader = document.createElement('script')
+  loader.async = true
+  loader.src = 'https://cdn-ru.bitrix24.by/b37817748/crm/form/loader_5.js?' + (Date.now() / 180000 | 0)
+  marker.parentNode.insertBefore(loader, marker)
+
+  if (window.ResizeObserver) {
+    new ResizeObserver(function () {
+      var height = Math.ceil(document.body.getBoundingClientRect().height)
+      if (height > 0) window.parent.postMessage({ b24FormHeight: height }, location.origin)
+    }).observe(document.body)
+  }
+  document.addEventListener('b24:form:submit', function () {
+    window.parent.postMessage('b24:form:submit', location.origin)
+  })
+})()
+</script>
+</body>
+</html>
