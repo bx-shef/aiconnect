@@ -12,6 +12,51 @@ describe('measured scenario result contracts', () => {
     expect(validateScenarioResult('landing_ai_site_moderation', site)).toBe(site)
   })
 
+  it('validates the measured input enhancement and page structure contracts', () => {
+    const enhanced = {
+      category: 'Equipment', title: 'Blue pump', brief: 'Test briefing', profile: 'Supplier', audience: 'Buyers',
+      design: 'Minimal', offer: 'Inspect the pump', palette: 'Blue', previewPrompt: 'Pump', imageStyleBrief: 'No images',
+      seoTitle: 'Blue pump', seoDescription: 'Test description', seoKeywords: 'pump', domains: ['blue-pump.example']
+    }
+    const block = {
+      context: 'Site introduction', navigation_title: 'Home', goal: 'Inform', outline: 'Images: 0', content: 'Inspect the pump',
+      style: 'Minimal', palette: 'Blue', images_count: 0
+    }
+    const enhancedAnswer = JSON.stringify(enhanced)
+    const structureAnswer = JSON.stringify({ blocks: [block] })
+    expect(validateScenarioResult('landing_ai_site_input_enhance', enhancedAnswer)).toBe(enhancedAnswer)
+    expect(validateScenarioResult('landing_ai_site_structure', structureAnswer)).toBe(structureAnswer)
+    expect(() => validateScenarioResult('landing_ai_site_input_enhance', JSON.stringify({ ...enhanced, domains: 'blue-pump.example' }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_input_enhance', JSON.stringify({ ...enhanced, domains: [] }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_input_enhance', JSON.stringify({ ...enhanced, title: '' }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_input_enhance', JSON.stringify({ ...enhanced, extra: true }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [] }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [block], extra: true }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...block, extra: true }] }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...block, images_count: -1 }] }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...block, images_count: 0.5 }] }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...block, images_count: '0' }] }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...block, images_count: Number.MAX_SAFE_INTEGER + 1 }] }))).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...block, goal: '' }] }))).toThrow()
+  })
+
+  it('checks the block range and navigation order specified by the open cloud prompt', () => {
+    const prompt = 'count = independently choose an integer from 6 to 10 depending on topic complexity and the natural page length\nThe menu items of the first block in `content` must match the `navigation_title` values of the following blocks in the same order.'
+    const constraints = scenarioConstraints('landing_ai_site_structure', undefined, prompt)
+    const blocks = Array.from({ length: 6 }, (_, index) => ({
+      context: 'Introduction', navigation_title: `Section ${index + 1}`, goal: 'Inform', outline: 'Images: 0',
+      content: index === 0 ? 'Section 2, Section 3, Section 4, Section 5, Section 6' : 'Pump',
+      style: 'Minimal', palette: 'Blue', images_count: 0
+    }))
+    const answer = JSON.stringify({ blocks })
+    expect(constraints).toMatchObject({ siteBlockRange: [6, 10], siteNavigationOrder: true })
+    expect(validateScenarioResult('landing_ai_site_structure', answer, constraints)).toBe(answer)
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [...blocks, ...blocks.slice(1)] }), constraints)).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: blocks.slice(0, 5) }), constraints)).toThrow()
+    expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...blocks[0], content: 'Section 3, Section 2, Section 4, Section 5, Section 6' }, ...blocks.slice(1)] }), constraints)).toThrow()
+    expect(scenarioConstraints('landing_ai_site_structure', {}, 'Older closed template')).toEqual({ siteBlockRange: undefined, siteNavigationOrder: false })
+  })
+
   it('rejects unknown CRM field names and non-array list values', () => {
     const fields = scenarioFieldTypes({ fields: '{"TITLE":"string","TAGS":"list[string]"}' })
     expect(() => validateScenarioResult('extract_form_fields', '{"UNKNOWN":"x","comment":[]}', { fields })).toThrow()
