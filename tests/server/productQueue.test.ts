@@ -385,11 +385,11 @@ describe('durable product queue', () => {
       context: 'Introduction', navigation_title: `Section ${index + 1}`, goal: 'Inform', outline: 'Images: 0',
       content: 'Pump', style: 'Minimal', palette: 'Blue', images_count: 0
     }))
-    let sentPrompt = ''
+    const sentPrompts: string[] = []
     const send = (async (url: string, init: RequestInit) => {
       if (url.includes('deepseek.com')) {
         const payload = JSON.parse(String(init.body))
-        sentPrompt = payload.messages.at(-1).content
+        sentPrompts.push(payload.messages.at(-1).content)
         return Response.json({ choices: [{ message: { content: JSON.stringify({ blocks }) }, finish_reason: 'stop' }] })
       }
       expect(url).toBe(errorCallback)
@@ -402,9 +402,54 @@ describe('durable product queue', () => {
     }))
     await processTextJob(kv, 'one', send)
     await processTextJob(kv, 'one', send, Date.now() + 1000)
-    expect(sentPrompt).toContain('The blocks array must contain 6 to 10 entries inclusive.')
-    expect(sentPrompt).toContain('Copy each following block’s navigation_title')
-    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered' })
+    expect(sentPrompts[0]).toContain('The blocks array must contain 6 to 10 entries inclusive.')
+    expect(sentPrompts[0]).toContain('Copy each following block’s navigation_title')
+    expect(sentPrompts[1]).toContain('Choose a block count from 6 to 10 inclusive')
+    expect(sentPrompts).toHaveLength(2)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered', modelAttempts: 2 })
+  })
+
+  it('recovers a site response once using only masked original messages and safe contract feedback', async () => {
+    const block = {
+      context: 'Introduction', navigation_title: 'Home', goal: 'Inform', outline: 'Images: 0',
+      content: 'Synthetic pump', style: 'Minimal', palette: 'Blue', images_count: 0
+    }
+    const prompts: string[] = []
+    const delivered: string[] = []
+    const answer = JSON.stringify({ blocks: [block] })
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) {
+        prompts.push(String(init.body))
+        const content = prompts.length === 1 ? JSON.stringify({ blocks: [{ ...block, images_count: -1, content: 'do not resend response +375291234999' }] }) : answer
+        return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }], usage: { total_tokens: prompts.length === 1 ? 80 : 100 } })
+      }
+      delivered.push(String(init.body))
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'landing_ai_site_structure' }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]).toContain('Correct this validation failure')
+    expect(prompts[1]).not.toMatch(/375291234567|375291234999|do not resend response/)
+    expect(delivered).toEqual([JSON.stringify({ result: answer })])
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', scenario: 'sites', state: 'delivered', modelAttempts: 2, totalTokens: 180 })
+  })
+
+  it('does not retry invalid site output near the portal deadline', async () => {
+    let calls = 0
+    const send = (async (url: string) => {
+      if (url.includes('deepseek.com')) {
+        calls++
+        return Response.json({ choices: [{ message: { content: '{"blocks":[]}' }, finish_reason: 'stop' }] })
+      }
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'landing_ai_site_structure', ttl: 60 }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect(calls).toBe(1)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', modelAttempts: 1, state: 'delivered', failureReason: 'invalidScenarioResult' })
   })
 
   it('routes the measured site HTML prompt to the configured sites model without forcing JSON', async () => {

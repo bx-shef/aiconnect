@@ -21,6 +21,36 @@ interface ResultConstraints {
   siteNavigationOrder?: boolean
 }
 
+export class SiteStructureError extends SettingsError {
+  constructor(readonly correction: string) {
+    super(502, 'Invalid scenario result')
+  }
+}
+
+function validateSiteStructure(value: JsonObject, constraints?: ResultConstraints): void {
+  const fields = ['context', 'navigation_title', 'goal', 'outline', 'content', 'style', 'palette']
+  if (Object.keys(value).length !== 1 || !Array.isArray(value.blocks) || !value.blocks.length
+    || !value.blocks.every(block => object(block) && Object.keys(block).length === fields.length + 1
+      && fields.every(field => nonempty(block[field]))
+      && typeof block.images_count === 'number' && Number.isSafeInteger(block.images_count) && block.images_count >= 0)) {
+    throw new SiteStructureError('Return exactly one object with a blocks array. Each block must have exactly context, navigation_title, goal, outline, content, style, palette (nonempty strings) and images_count (nonnegative integer).')
+  }
+  const bounds = constraints?.siteBlockRange
+  if (bounds && (value.blocks.length < bounds[0] || value.blocks.length > bounds[1])) {
+    throw new SiteStructureError(`Choose a block count from ${bounds[0]} to ${bounds[1]} inclusive before writing the blocks. Return exactly that many blocks.`)
+  }
+  if (constraints?.siteNavigationOrder) {
+    const content = String(value.blocks[0].content)
+    let cursor = 0
+    for (const block of value.blocks.slice(1)) {
+      const title = String(block.navigation_title)
+      const index = content.indexOf(title, cursor)
+      if (index < 0) throw new SiteStructureError('The first block’s content must contain every subsequent navigation_title verbatim and in the original order. Check the menu against the entire blocks array.')
+      cursor = index + title.length
+    }
+  }
+}
+
 export function siteStructureInstructions(code: ScenarioPrompt | undefined, constraints?: ResultConstraints): string {
   if (code !== 'landing_ai_site_structure' || !constraints) return ''
   const range = constraints.siteBlockRange
@@ -156,23 +186,7 @@ function validResult(code: ScenarioPrompt, value: JsonObject, constraints?: Resu
         && Array.isArray(value.domains) && value.domains.length > 0 && value.domains.every(nonempty)
     }
     case 'landing_ai_site_structure': {
-      const fields = ['context', 'navigation_title', 'goal', 'outline', 'content', 'style', 'palette']
-      if (Object.keys(value).length !== 1 || !Array.isArray(value.blocks) || !value.blocks.length
-        || !value.blocks.every(block => object(block) && Object.keys(block).length === fields.length + 1
-          && fields.every(field => nonempty(block[field]))
-          && typeof block.images_count === 'number' && Number.isSafeInteger(block.images_count) && block.images_count >= 0)) return false
-      const bounds = constraints?.siteBlockRange
-      if (bounds && (value.blocks.length < bounds[0] || value.blocks.length > bounds[1])) return false
-      if (constraints?.siteNavigationOrder) {
-        const content = String(value.blocks[0].content)
-        let cursor = 0
-        for (const block of value.blocks.slice(1)) {
-          const title = String(block.navigation_title)
-          const index = content.indexOf(title, cursor)
-          if (index < 0) return false
-          cursor = index + title.length
-        }
-      }
+      validateSiteStructure(value, constraints)
       return true
     }
     case 'landing_ai_site_moderation':
