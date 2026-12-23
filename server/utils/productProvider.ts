@@ -40,7 +40,8 @@ export function redactProviderSecrets(text: string, key: string, baseUrl: string
     const path = new URL(baseUrl).pathname.split('/')
     for (const part of path) {
       if (!part || publicParts.has(part.toLowerCase())) continue
-      pathSecrets.push(part, decodeURIComponent(part))
+      pathSecrets.push(part)
+      try { pathSecrets.push(decodeURIComponent(part)) } catch { /* Retain the original escaped segment. */ }
     }
   } catch { /* The literal address and key are still removed. */ }
   const variants = (values: string[]) => [...new Set(values.filter(Boolean).flatMap(value => [value, JSON.stringify(value).slice(1, -1)]))]
@@ -59,7 +60,9 @@ export function redactProviderSecrets(text: string, key: string, baseUrl: string
   if (!structured) return redact(text)
   const parsed = JSON.parse(text) as unknown
   return JSON.stringify(parsed, (property, value: unknown) => {
-    if (credentials.some(secret => property.includes(secret))) throw new SettingsError(502, 'Provider returned credentials in a JSON field name')
+    if (redact(property) !== property || (typeof value === 'number' && redact(String(value)) !== String(value))) {
+      throw new SettingsError(502, 'Provider returned credentials in a JSON field name or number')
+    }
     return typeof value === 'string' ? redact(value) : value
   })
 }
