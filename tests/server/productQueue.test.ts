@@ -372,19 +372,49 @@ describe('durable product queue', () => {
       context: 'Introduction', navigation_title: `Section ${index + 1}`, goal: 'Inform', outline: 'Images: 0',
       content: 'Pump', style: 'Minimal', palette: 'Blue', images_count: 0
     }))
+    let sentPrompt = ''
     const send = (async (url: string, init: RequestInit) => {
-      if (url.includes('deepseek.com')) return Response.json({ choices: [{ message: { content: JSON.stringify({ blocks }) }, finish_reason: 'stop' }] })
+      if (url.includes('deepseek.com')) {
+        const payload = JSON.parse(String(init.body))
+        sentPrompt = payload.messages.at(-1).content
+        return Response.json({ choices: [{ message: { content: JSON.stringify({ blocks }) }, finish_reason: 'stop' }] })
+      }
       expect(url).toBe(errorCallback)
       expect(JSON.parse(String(init.body))).toMatchObject({ api_request_completed: true })
       return new Response(null, { status: 200 })
     }) as typeof fetch
     await enqueueTextRequest(kv, 'one', request({
       payload_provider: 'prompt', payload_raw: 'landing_ai_site_structure',
-      prompt: 'count = independently choose an integer from 6 to 10 depending on topic complexity and the natural page length'
+      prompt: 'count = independently choose an integer from 6 to 10 depending on topic complexity and the natural page length. The menu items of the first block in `content` must match the `navigation_title` values of the following blocks in the same order.'
     }))
     await processTextJob(kv, 'one', send)
     await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect(sentPrompt).toContain('The blocks array must contain 6 to 10 entries inclusive.')
+    expect(sentPrompt).toContain('Copy each following block’s navigation_title')
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered' })
+  })
+
+  it('routes the measured site HTML prompt to the configured sites model without forcing JSON', async () => {
+    const settings = await getProductSettings(kv, 'one')
+    const configured = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'Sites', model: 'deepseek-v4-pro', connectionId: settings.connections[0]!.id })
+    await changeProductSettings(kv, 'one', { action: 'setScenarioModel', scenario: 'sites', id: configured.models[1]!.id })
+    const answer = '<section><h2>Synthetic pump</h2></section>'
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) {
+        const payload = JSON.parse(String(init.body))
+        expect(payload.model).toBe('deepseek-v4-pro')
+        expect(payload.response_format).toBeUndefined()
+        expect(payload.messages.at(-1).content).not.toContain('Final contract checks')
+        return Response.json({ choices: [{ message: { content: answer }, finish_reason: 'stop' }] })
+      }
+      expect(url).toBe(callback)
+      expect(JSON.parse(String(init.body))).toEqual({ result: answer })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'landing_ai_site_block_html', response_format: 'html' }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', scenario: 'sites', state: 'delivered' })
   })
 
   it('routes audio to a separate ASR model and never sends the signed file URL to the provider', async () => {

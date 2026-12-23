@@ -25,6 +25,7 @@ export const SCENARIO_PROMPTS = {
   flows_recommendations: { scenario: 'flows', json: true },
   landing_ai_site_input_enhance: { scenario: 'sites', json: true },
   landing_ai_site_structure: { scenario: 'sites', json: true },
+  landing_ai_site_block_html: { scenario: 'sites', json: false },
   landing_ai_site_moderation: { scenario: 'sites', json: true },
   landing_markup_site_moderation: { scenario: 'sites', json: true },
   meeting_summarization: { scenario: 'meetings', json: true }
