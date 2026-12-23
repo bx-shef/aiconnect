@@ -142,6 +142,24 @@ describe('durable product queue', () => {
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', state: 'delivered' })
   })
 
+  it('preserves JSON arrays when a local route name equals an internal array index', async () => {
+    const baseUrl = 'http://model:8000/0/v1'
+    vi.stubEnv('AICONNECT_PROVIDER_URLS', baseUrl)
+    const current = await getProductSettings(kv, 'one')
+    await changeProductSettings(kv, 'one', { action: 'saveConnection', id: current.connections[0]!.id, name: 'Local DeepSeek', provider: 'deepseek', baseUrl, key: 'new-key' })
+    const answer = JSON.stringify({ items: ['first', 'second'] })
+    const send = (async (url: string, init: RequestInit) => {
+      if (url === baseUrl + '/chat/completions') return Response.json({ choices: [{ message: { content: answer } }] })
+      expect(url).toBe(callback)
+      expect(JSON.parse(String(init.body)).result).toBe(answer)
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ response_format: 'json' }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', state: 'delivered' })
+  })
+
   it('retains completed journal metadata after the callback TTL and records reported tokens', async () => {
     vi.useFakeTimers()
     try {

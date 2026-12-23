@@ -59,8 +59,8 @@ export function redactProviderSecrets(text: string, key: string, baseUrl: string
   }
   if (!structured) return redact(text)
   const parsed = JSON.parse(text) as unknown
-  return JSON.stringify(parsed, (property, value: unknown) => {
-    if (redact(property) !== property || (typeof value === 'number' && redact(String(value)) !== String(value))) {
+  return JSON.stringify(parsed, function (this: unknown, property, value: unknown) {
+    if ((!Array.isArray(this) && redact(property) !== property) || (typeof value === 'number' && redact(String(value)) !== String(value))) {
       throw new SettingsError(502, 'Provider returned credentials in a JSON field name or number')
     }
     return typeof value === 'string' ? redact(value) : value
