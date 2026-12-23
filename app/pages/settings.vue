@@ -5,7 +5,7 @@ import SettingsCard from '~/components/SettingsCard.vue'
 import SettingsRow from '~/components/SettingsRow.vue'
 import { PROVIDER_PRESETS, productModeEnabled, type ConnectionView, type ModelView, type ModelTest, type ProductSettingsView, type ProviderKind } from '#shared/productSettings'
 import { engineState, executeRegistrationPlan, parseEngineList, registerPlan, unregisterPlan, type EngineRecord, type SpyEngine } from '~/utils/spy'
-import { TEXT_SCENARIOS, type TextScenario } from '#shared/productScenarios'
+import { MISSING_USER_COMMAND_MESSAGE, TEXT_SCENARIOS, type TextScenario } from '#shared/productScenarios'
 import { SETTINGS_SECTIONS as sections, type SettingsSection as Section } from '~/utils/settingsSections'
 
 interface ProductJobSummary {
@@ -25,6 +25,7 @@ interface ProductJobSummary {
   totalTokens?: number
   privacyMask?: boolean
   privacyCounts?: Record<string, number>
+  failureReason?: 'missingUserCommand'
 }
 
 const route = useRoute()
@@ -1415,7 +1416,7 @@ onMounted(async () => {
                               {{ job.model ?? '—' }}
                             </td>
                             <td class="p-2">
-                              {{ jobLabels[job.state] }}{{ job.outcome === 'error' ? ' · ошибка модели' : '' }}
+                              {{ jobLabels[job.state] }}{{ job.failureReason === 'missingUserCommand' ? ' · нет текста команды' : job.outcome === 'error' ? ' · ошибка модели' : '' }}
                             </td>
                             <td class="p-2">
                               {{ job.totalTokens ?? '—' }}
@@ -1450,6 +1451,12 @@ onMounted(async () => {
                                   label="Копировать ID"
                                 />
                               </div>
+                              <p
+                                v-if="job.failureReason === 'missingUserCommand'"
+                                class="mt-3 text-sm"
+                              >
+                                {{ MISSING_USER_COMMAND_MESSAGE }}
+                              </p>
                               <dl class="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
                                 <div><dt>Попытки обработки</dt><dd>{{ job.modelAttempts }}</dd></div>
                                 <div><dt>Попытки доставки</dt><dd>{{ job.callbackAttempts }}</dd></div>
