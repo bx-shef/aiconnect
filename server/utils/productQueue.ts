@@ -7,7 +7,7 @@ import { completeTextModel, redactProviderSecrets, SettingsError } from './produ
 import { resolveAudioModel, resolveTextModel } from './productSettings'
 import { Shield } from './privacy/shield'
 import { MISSING_USER_COMMAND_MESSAGE, SCENARIO_PROMPTS, scenarioPrompt, type ScenarioPrompt, type TextScenario } from '#shared/productScenarios'
-import { scenarioConstraints, validateScenarioResult } from './productScenarioResult'
+import { scenarioConstraints, siteStructureInstructions, validateScenarioResult } from './productScenarioResult'
 import { downloadAudio, downloadRecording, recognizeAudio, transcribeAudio, validateMediaUrl } from './productMedia'
 import { requireProductLicense } from './productLicense'
 import { recordProductTrace } from './productTrace'
@@ -309,7 +309,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
           const shield = model.privacyMask ? new Shield() : null
           const originalMessages = [
             ...(input.role ? [{ role: 'system', content: input.role }] : []),
-            { role: 'user', content: input.prompt }
+            { role: 'user', content: input.prompt + siteStructureInstructions(input.promptCode, input.constraints) }
           ]
           const messages = shield ? shield.mask(originalMessages) : originalMessages
           if (!await updateJob(kv, memberId, job.id, (item) => {

@@ -21,6 +21,16 @@ interface ResultConstraints {
   siteNavigationOrder?: boolean
 }
 
+export function siteStructureInstructions(code: ScenarioPrompt | undefined, constraints?: ResultConstraints): string {
+  if (code !== 'landing_ai_site_structure' || !constraints) return ''
+  const range = constraints.siteBlockRange
+  const checks = [
+    range ? `Count the actual blocks before returning JSON. The blocks array must contain ${range[0]} to ${range[1]} entries inclusive.` : '',
+    constraints.siteNavigationOrder ? 'Copy each following block’s navigation_title into the first block’s content, in the same order. Verify every title before returning JSON.' : ''
+  ].filter(Boolean)
+  return checks.length ? `\n\nFinal contract checks:\n${checks.join('\n')}` : ''
+}
+
 function decoded(value: unknown): unknown {
   if (!string(value)) return value
   try {
