@@ -372,11 +372,11 @@ describe('durable product queue', () => {
       context: 'Introduction', navigation_title: `Section ${index + 1}`, goal: 'Inform', outline: 'Images: 0',
       content: 'Pump', style: 'Minimal', palette: 'Blue', images_count: 0
     }))
+    let sentPrompt = ''
     const send = (async (url: string, init: RequestInit) => {
       if (url.includes('deepseek.com')) {
         const payload = JSON.parse(String(init.body))
-        expect(payload.messages.at(-1).content).toContain('The blocks array must contain 6 to 10 entries inclusive.')
-        expect(payload.messages.at(-1).content).toContain('Copy each following block’s navigation_title')
+        sentPrompt = payload.messages.at(-1).content
         return Response.json({ choices: [{ message: { content: JSON.stringify({ blocks }) }, finish_reason: 'stop' }] })
       }
       expect(url).toBe(errorCallback)
@@ -389,6 +389,8 @@ describe('durable product queue', () => {
     }))
     await processTextJob(kv, 'one', send)
     await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect(sentPrompt).toContain('The blocks array must contain 6 to 10 entries inclusive.')
+    expect(sentPrompt).toContain('Copy each following block’s navigation_title')
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered' })
   })
 
