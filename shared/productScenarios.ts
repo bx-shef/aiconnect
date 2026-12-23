@@ -11,6 +11,8 @@ export const TEXT_SCENARIOS = {
 export type TextScenario = keyof typeof TEXT_SCENARIOS
 export type TextRoutes = Partial<Record<TextScenario, string>>
 
+export const MISSING_USER_COMMAND_MESSAGE = 'Битрикс24 не передал текст команды. Введите исходный текст в редакторе и выберите команду «Исправь ошибки».'
+
 export const SCENARIO_PROMPTS = {
   summarize_transcript: { scenario: 'crmData', json: false },
   summarize_transcript_v2: { scenario: 'crmData', json: true },
