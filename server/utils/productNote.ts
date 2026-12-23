@@ -11,7 +11,7 @@ interface NoteState {
   articles: Record<string, number>
   articleRevision?: Record<string, number>
 }
-const HELP_REVISION = 2
+const HELP_REVISION = 3
 interface CollectionItem { id: number, name: string, isArchived?: boolean, accessLevel?: string }
 interface TreeItem { id: number, title: string }
 

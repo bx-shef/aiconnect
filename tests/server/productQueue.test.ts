@@ -83,8 +83,8 @@ describe('durable product queue', () => {
     expect((await productJobSummary(kv, 'one'))[0]?.privacyCounts).toBeUndefined()
   })
 
-  it.each([true, false])('uses a text override and removes endpoint credentials from callback (masking %s)', async (enabled) => {
-    const baseUrl = 'http://model:8000/private-token/v1'
+  it.each([[true, 'private-token'], [false, 'private-token'], [true, 'ab1234'], [false, 'ab1234']] as const)('uses a text override and removes endpoint credentials from callback (masking %s, path %s)', async (enabled, capability) => {
+    const baseUrl = `http://model:8000/${capability}/v1`
     vi.stubEnv('AICONNECT_PROVIDER_URLS', baseUrl)
     const current = await getProductSettings(kv, 'one')
     await changeProductSettings(kv, 'one', { action: 'saveConnection', id: current.connections[0]!.id, name: 'Local DeepSeek', provider: 'deepseek', baseUrl, key: 'new-key' })
@@ -93,14 +93,15 @@ describe('durable product queue', () => {
     const send = (async (url: string, init: RequestInit) => {
       calls.push({ url, body: String(init.body) })
       return url === baseUrl + '/chat/completions'
-        ? Response.json({ choices: [{ message: { content: 'URL ' + baseUrl + ' private-token new-key' } }] })
+        ? Response.json({ choices: [{ message: { content: 'URL ' + baseUrl + ' ' + capability + ' new-key' } }] })
         : new Response(null, { status: 200 })
     }) as typeof fetch
     await enqueueTextRequest(kv, 'one', request())
     await processTextJob(kv, 'one', send)
     await processTextJob(kv, 'one', send, Date.now() + 1000)
     expect(calls.map(item => item.url)).toEqual([baseUrl + '/chat/completions', callback])
-    expect(calls[1]?.body).not.toMatch(/private-token|new-key/)
+    expect(calls[1]?.body).not.toContain(capability)
+    expect(calls[1]?.body).not.toContain('new-key')
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', state: 'delivered', privacyMask: enabled })
   })
 

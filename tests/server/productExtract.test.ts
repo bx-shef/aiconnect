@@ -25,11 +25,11 @@ describe('file-extract diagnostic adapter', () => {
     expect(() => extractSample(Buffer.alloc(400 * 1024).toString('base64'), 'pdf')).toThrow()
   })
 
-  it('never returns the operator URL, access path or consumer key in text or vision preview', async () => {
-    const endpoint = 'https://extract.test/models-ai/private-capability/extract/v1'
+  it.each(['private-capability', 'ab1234'])('never returns the operator URL, access path or consumer key in text or vision preview (%s)', async (capability) => {
+    const endpoint = `https://extract.test/${capability}/extract/v1`
     const send = vi.fn(async () => Response.json({
       text: `Report ${endpoint}, test-key`,
-      description: 'A picture of private-capability'
+      description: 'A picture of ' + capability
     })) as typeof fetch
     const result = await extractFile(endpoint, 'test-key', extractSample('YQ==', 'txt'), send)
     expect(result.text).toBe('Report [скрыто], [скрыто]')

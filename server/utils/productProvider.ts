@@ -38,11 +38,9 @@ export function redactProviderSecrets(text: string, key: string, baseUrl: string
   const secrets = [key, baseUrl]
   try {
     const path = new URL(baseUrl).pathname.split('/')
-    for (const [index, part] of path.entries()) {
+    for (const part of path) {
       if (!part || publicParts.has(part.toLowerCase())) continue
-      // Short route names such as /a/v1 are not credentials; path capabilities are
-      // opaque tokens or the dedicated segment following /models-ai.
-      if (part.length >= 8 || path[index - 1] === 'models-ai') secrets.push(part, decodeURIComponent(part))
+      secrets.push(part, decodeURIComponent(part))
     }
   } catch { /* The literal address and key are still removed. */ }
   const variants = secrets.flatMap(secret => [secret, JSON.stringify(secret).slice(1, -1)])

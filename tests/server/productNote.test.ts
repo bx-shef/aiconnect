@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { HELP_ARTICLES } from '../../shared/helpArticles'
-import { ensureProductNote } from '../../server/utils/productNote'
+import { ensureProductNote, getProductNote } from '../../server/utils/productNote'
 import { LEGACY_HELP_ARTICLES } from '../../server/utils/legacyHelpArticles'
 import { productNoteKey, removePortal, saveInstall, type KeyValue } from '../../server/utils/tokenStore'
 
@@ -119,4 +119,17 @@ it('updates unchanged legacy articles, preserves images and leaves edited docume
   expect(call.mock.calls.filter(([method]) => method === 'note.document.content.edit')).toHaveLength(7)
   await ensureProductNote(kv, 'one', call)
   expect(call.mock.calls.filter(([method]) => method === 'note.document.content.edit')).toHaveLength(7)
+
+  const portal = HELP_ARTICLES.find(article => article.value === 'portal')!
+  const previousPortal = LEGACY_HELP_ARTICLES.findLast(article => article.value === 'portal')!
+  const portalDoc = docs.find(item => item.id === state.articles.portal)!
+  expect(previousPortal.content).not.toContain('AI Connect не поддерживает генерацию изображений')
+  portalDoc.markdown = portalDoc.markdown.replace(portal.content, previousPortal.content)
+  portalDoc.markdown += '\n\n[[image fileId=181 width=75 align=center]]'
+  const revision2 = await getProductNote(kv, 'one')
+  await kv.setItem(productNoteKey('one'), { ...revision2, articleRevision: { ...revision2.articleRevision, portal: 2 } })
+  await ensureProductNote(kv, 'one', call)
+  expect(portalDoc.markdown).toContain(portal.content)
+  expect(portalDoc.markdown).toContain('[[image fileId=181 width=75 align=center]]')
+  expect(call.mock.calls.filter(([method]) => method === 'note.document.content.edit')).toHaveLength(8)
 })
