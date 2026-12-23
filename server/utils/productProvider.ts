@@ -41,7 +41,9 @@ export function redactProviderSecrets(text: string, key: string, baseUrl: string
     for (const part of path) {
       if (!part || publicParts.has(part.toLowerCase())) continue
       pathSecrets.push(part)
-      try { pathSecrets.push(decodeURIComponent(part)) } catch { /* Retain the original escaped segment. */ }
+      try {
+        pathSecrets.push(decodeURIComponent(part))
+      } catch { /* Retain the original escaped segment. */ }
     }
   } catch { /* The literal address and key are still removed. */ }
   const variants = (values: string[]) => [...new Set(values.filter(Boolean).flatMap(value => [value, JSON.stringify(value).slice(1, -1)]))]
