@@ -191,7 +191,7 @@ describe('durable product queue', () => {
     await enqueueTextRequest(kv, 'one', request())
     await processTextJob(kv, 'one', send)
     await processTextJob(kv, 'one', send, Date.now() + 1000)
-    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'delivered', outcome: 'error' })
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'delivered', outcome: 'error', failureReason: 'providerHttp' })
   })
 
   it('reports an empty rendered task result command without paying for a model call', async () => {
@@ -324,7 +324,20 @@ describe('durable product queue', () => {
     await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'landing_ai_site_moderation' }))
     await processTextJob(kv, 'one', send)
     await processTextJob(kv, 'one', send, Date.now() + 1000)
-    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered' })
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered', promptCode: 'landing_ai_site_moderation', failureReason: 'invalidScenarioResult' })
+  })
+
+  it.each([
+    { content: '{"decision":"allow"}', finish_reason: 'length', reason: 'incompleteAnswer' },
+    { content: 'not json', finish_reason: 'stop', reason: 'invalidJson' }
+  ])('records safe failure reason for $reason', async ({ content, finish_reason, reason }) => {
+    const send = (async (url: string) => url.includes('deepseek.com')
+      ? Response.json({ choices: [{ message: { content }, finish_reason }], usage: { total_tokens: 30 } })
+      : new Response(null, { status: 200 })) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'landing_ai_site_moderation' }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'delivered', outcome: 'error', failureReason: reason, totalTokens: 30 })
   })
 
   it('delivers the string script ID requested by the live CRM selector', async () => {

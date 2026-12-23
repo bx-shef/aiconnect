@@ -6,7 +6,7 @@ import { checkCallbackUrl } from './spy'
 import { completeTextModel, redactProviderSecrets, SettingsError } from './productProvider'
 import { resolveAudioModel, resolveTextModel } from './productSettings'
 import { Shield } from './privacy/shield'
-import { MISSING_USER_COMMAND_MESSAGE, SCENARIO_PROMPTS, scenarioPrompt, type ScenarioPrompt, type TextScenario } from '#shared/productScenarios'
+import { MISSING_USER_COMMAND_MESSAGE, SCENARIO_PROMPTS, scenarioPrompt, type JobFailureReason, type ScenarioPrompt, type TextScenario } from '#shared/productScenarios'
 import { scenarioConstraints, siteStructureInstructions, validateScenarioResult } from './productScenarioResult'
 import { downloadAudio, downloadRecording, recognizeAudio, transcribeAudio, validateMediaUrl } from './productMedia'
 import { requireProductLicense } from './productLicense'
@@ -48,6 +48,7 @@ interface Job {
   status?: number
   outcome?: 'success' | 'error'
   scenario?: TextScenario
+  promptCode?: ScenarioPrompt
   category?: 'text' | 'audio' | 'call'
   trackCount?: number
   trackFallback?: boolean
@@ -55,7 +56,7 @@ interface Job {
   totalTokens?: number
   privacyMask?: boolean
   privacyCounts?: Record<string, number>
-  failureReason?: 'missingUserCommand'
+  failureReason?: JobFailureReason
 }
 
 const MAX_ACTIVE = 32
@@ -179,6 +180,7 @@ export async function enqueueProductRequest(kv: KeyValue, memberId: string, raw:
       id, dedupKey, state: 'queued', createdAt: now, expiresAt: now + ttl * 1000, nextAt: now,
       modelAttempts: 0, callbackAttempts: 0, payload: seal(input),
       scenario: input.promptCode ? SCENARIO_PROMPTS[input.promptCode].scenario : undefined,
+      promptCode: input.promptCode,
       category
     })
     await kv.setItem(productJobsKey(memberId), jobs)
@@ -196,7 +198,7 @@ export async function productJobSummary(kv: KeyValue, memberId: string) {
     id: job.id, state: job.state, createdAt: job.createdAt, model: job.model,
     modelAttempts: job.modelAttempts, callbackAttempts: job.callbackAttempts, status: job.status,
     outcome: job.outcome, scenario: job.scenario, category: job.category ?? 'text', trackCount: job.trackCount, trackFallback: job.trackFallback, finishedAt: job.finishedAt, totalTokens: job.totalTokens,
-    privacyMask: job.privacyMask, privacyCounts: job.privacyCounts, failureReason: job.failureReason
+    privacyMask: job.privacyMask, privacyCounts: job.privacyCounts, failureReason: job.failureReason, promptCode: job.promptCode
   }))
 }
 
@@ -256,6 +258,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
       }
       let callback = failure(input)
       let totalTokens: number | undefined
+      let failureReason: JobFailureReason | undefined
       try {
         await requireProductLicense(kv, memberId)
         if (input.missingUserCommand) {
@@ -328,6 +331,12 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
           callback = { url: input.callbackUrl, body: { result: validateScenarioResult(input.promptCode, restored, input.constraints) } }
         }
       } catch (error) {
+        if (error instanceof SettingsError) {
+          if (/^Provider HTTP \d{3}$/.test(error.message)) failureReason = 'providerHttp'
+          else if (error.message === 'Provider returned an incomplete answer') failureReason = 'incompleteAnswer'
+          else if (error.message === 'Provider returned invalid JSON' || error.message === 'Invalid scenario JSON') failureReason = 'invalidJson'
+          else if (error.message === 'Invalid scenario result') failureReason = 'invalidScenarioResult'
+        }
         if (error instanceof SettingsError && error.status === 403 && error.message === 'Активируйте лицензию AI Connect в настройках.') {
           callback = { url: input.errorCallbackUrl, body: { message: error.message, code: 403, api_request_completed: false } }
         }
@@ -341,6 +350,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
       }
       await updateJob(kv, memberId, job.id, (item) => {
         if (totalTokens !== undefined) item.totalTokens = totalTokens
+        if (failureReason) item.failureReason = failureReason
         prepareCallback(item, callback)
       })
       return

@@ -13,6 +13,16 @@ export type TextRoutes = Partial<Record<TextScenario, string>>
 
 export const MISSING_USER_COMMAND_MESSAGE = 'Битрикс24 не передал текст команды. Введите исходный текст в редакторе и выберите команду «Исправь ошибки».'
 
+export const JOB_FAILURE_LABELS = {
+  missingUserCommand: 'нет текста команды',
+  providerHttp: 'HTTP-ошибка AI-сервиса',
+  incompleteAnswer: 'неполный ответ модели',
+  invalidJson: 'некорректный JSON модели',
+  invalidScenarioResult: 'ответ не соответствует формату сценария'
+} as const
+
+export type JobFailureReason = keyof typeof JOB_FAILURE_LABELS
+
 export const SCENARIO_PROMPTS = {
   summarize_transcript: { scenario: 'crmData', json: false },
   summarize_transcript_v2: { scenario: 'crmData', json: true },
