@@ -1,1 +1,1 @@
-export default defineEventHandler(event => sendRedirect(event, '/', 301))
+export default defineEventHandler(event => sendRedirect(event, useRuntimeConfig(event).app.baseURL, 301))
