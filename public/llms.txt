@@ -1,0 +1,11 @@
+# AI Connect
+
+> Подключение собственных AI-моделей к поддерживаемым штатным операциям BitrixGPT в облачном Битрикс24.
+
+- [Продукт и заявка на тест](https://aiconnect.bx-shef.by/)
+- [Описание в Markdown](https://aiconnect.bx-shef.by/ai-connect.md)
+- [Публичная оферта](https://license.bx-shef.by/offer/shef.aiconnect)
+- [Соглашение](https://license.bx-shef.by/eula/shef.aiconnect)
+- [Коробочная версия Tools AI](https://cowork.bx-shef.by/toolsai)
+
+Цена 400 BYN в год за один портал, бесплатный тест 15 дней по заявке. Расходы AI-провайдера оплачиваются отдельно. Генерация изображений используется через штатные модели Битрикс24.

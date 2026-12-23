@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Disallow: /app
+Disallow: /install
+Disallow: /settings
+Disallow: /spy
+Disallow: /help
+Disallow: /api/
+Disallow: /b24-form.html
+Sitemap: https://aiconnect.bx-shef.by/sitemap.xml
