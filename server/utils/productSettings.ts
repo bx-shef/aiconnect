@@ -5,11 +5,12 @@ import { getPortal, productSettingsKey, type KeyValue } from './tokenStore'
 import { withKeyLock } from './keyLock'
 import { providerBaseUrl, SettingsError, testTextModel } from './productProvider'
 import { TEXT_SCENARIOS, type TextScenario, type TextRoutes } from '#shared/productScenarios'
-import { standAsrUrl, standExtractUrl, testAudioFile, transcribeAudio } from './productMedia'
+import { mediaProviderUrl, testAudioFile, transcribeAudio } from './productMedia'
 import { extractFile, extractSample } from './productExtract'
 
-interface StoredConnection extends Omit<ConnectionView, 'hasKey'> {
+interface StoredConnection extends Omit<ConnectionView, 'hasKey' | 'hasBaseUrl'> {
   keyEnc: string
+  baseUrlEnc?: string
   revision: number
 }
 
@@ -25,6 +26,7 @@ interface SettingsRecord {
   defaultTextModelId: string | null
   defaultAudioModelId?: string | null
   textRoutes?: TextRoutes
+  privacyMask?: boolean
 }
 
 async function readSettings(kv: KeyValue, memberId: string): Promise<SettingsRecord> {
@@ -37,15 +39,40 @@ async function readSettings(kv: KeyValue, memberId: string): Promise<SettingsRec
   return structuredClone(record)
 }
 
+function isMedia(provider: ProviderKind): provider is 'standAsr' | 'standExtract' {
+  return provider === 'standAsr' || provider === 'standExtract'
+}
+
+function resolveConnectionUrl(connection: StoredConnection): string {
+  const saved = connection.baseUrlEnc ? decryptSecret(connection.baseUrlEnc) : connection.baseUrl
+  return isMedia(connection.provider) ? mediaProviderUrl(connection.provider, saved || undefined) : providerBaseUrl(connection.provider, saved)
+}
+
+function connectionView(connection: StoredConnection): ConnectionView {
+  const { id, name, provider, keyEnc } = connection
+  let address = ''
+  try {
+    // The path may itself be a credential; never return it in the settings API.
+    const url = new URL(resolveConnectionUrl(connection))
+    const preset = PROVIDER_PRESETS[provider].baseUrl
+    const knownPaths = new Set(['v1', 'v2', 'api', 'models-ai', 'asr', 'extract'])
+    address = url.toString().replace(/\/$/, '') === preset
+      ? preset
+      : url.origin + url.pathname.split('/').filter(Boolean).map(segment => '/' + (knownPaths.has(segment) ? segment : '…')).join('')
+  } catch { /* Invalid or unavailable endpoint can be replaced by the administrator. */ }
+  return { id, name, provider, baseUrl: address, hasBaseUrl: Boolean(address), hasKey: Boolean(keyEnc) }
+}
+
 function view(record: SettingsRecord): ProductSettingsView {
   return {
-    connections: record.connections.map(({ id, name, provider, baseUrl, keyEnc }) => ({ id, name, provider, baseUrl, hasKey: Boolean(keyEnc) })),
+    connections: record.connections.map(connectionView),
     models: record.models.map(({ id, connectionId, name, model, test }) => ({
       id, connectionId, name, model, test, category: modelCategory(find(record.connections, connectionId, 'Подключение').provider)
     })),
     defaultTextModelId: record.defaultTextModelId,
     defaultAudioModelId: record.defaultAudioModelId ?? null,
-    textRoutes: record.textRoutes ?? {}
+    textRoutes: record.textRoutes ?? {},
+    privacyMask: record.privacyMask !== false
   }
 }
 
@@ -67,11 +94,13 @@ export async function resolveTextModel(kv: KeyValue, memberId: string, scenario?
   if (!model) throw new SettingsError(409, 'Выберите текстовую модель в настройках AI Connect.')
   const connection = find(record.connections, model.connectionId, 'Подключение')
   if (modelCategory(connection.provider) !== 'text') throw new SettingsError(409, 'Выберите текстовую модель.')
+  const baseUrl = resolveConnectionUrl(connection)
   return {
     id: model.id,
     model: model.model,
-    provider: connection.provider,
-    baseUrl: providerBaseUrl(connection.provider, connection.baseUrl),
+    provider: baseUrl === PROVIDER_PRESETS[connection.provider].baseUrl ? connection.provider : 'custom' as const,
+    baseUrl,
+    privacyMask: record.privacyMask !== false,
     key: decryptSecret(connection.keyEnc)
   }
 }
@@ -83,7 +112,7 @@ export async function resolveAudioModel(kv: KeyValue, memberId: string) {
   if (!model) throw new SettingsError(409, 'Выберите модель распознавания речи.')
   const connection = find(record.connections, model.connectionId, 'Подключение')
   if (connection.provider !== 'standAsr') throw new SettingsError(409, 'Выберите модель распознавания речи.')
-  return { model: model.model, baseUrl: standAsrUrl(), key: decryptSecret(connection.keyEnc) }
+  return { model: model.model, baseUrl: resolveConnectionUrl(connection), key: decryptSecret(connection.keyEnc) }
 }
 
 function text(value: unknown, label: string, max: number, optional = false): string {
@@ -110,25 +139,47 @@ function saveConnection(record: SettingsRecord, body: Record<string, unknown>): 
   const name = text(body.name, 'Название', 100)
   const provider = text(body.provider, 'Провайдер', 30) as ProviderKind
   if (!Object.hasOwn(PROVIDER_PRESETS, provider)) throw new SettingsError(400, 'Неизвестный провайдер.')
-  const baseUrl = providerBaseUrl(provider, text(body.baseUrl, 'Адрес API', 500, true))
+  const suppliedUrl = text(body.baseUrl, 'Адрес API', 500, true)
   const key = text(body.key, 'API-ключ', 4096, true)
   const previous = id ? find(record.connections, id, 'Подключение') : null
   if (previous && modelCategory(previous.provider) !== modelCategory(provider) && record.models.some(model => model.connectionId === previous.id)) {
     throw new SettingsError(409, 'Сначала удалите модели этого подключения.')
   }
   if (!previous && record.connections.length >= 30) throw new SettingsError(409, 'Достигнут предел подключений.')
-  if (!key && (!previous?.keyEnc || previous.baseUrl !== baseUrl || previous.provider !== provider)) {
+  const sameProvider = previous?.provider === provider
+  let baseUrl = sameProvider ? previous.baseUrl : ''
+  let baseUrlEnc = sameProvider ? previous.baseUrlEnc : undefined
+  if (baseUrl && baseUrl !== PROVIDER_PRESETS[provider].baseUrl) {
+    baseUrlEnc = encryptSecret(baseUrl)
+    baseUrl = ''
+  }
+  let endpointChanged = !sameProvider
+  if (suppliedUrl || !sameProvider) {
+    if (!suppliedUrl && !PROVIDER_PRESETS[provider].baseUrl) throw new SettingsError(400, 'Введите адрес API для этого подключения.')
+    const approved = isMedia(provider) ? mediaProviderUrl(provider, suppliedUrl) : providerBaseUrl(provider, suppliedUrl)
+    let previousUrl = ''
+    if (sameProvider && previous) {
+      try {
+        previousUrl = resolveConnectionUrl(previous)
+      } catch { /* replaced */ }
+    }
+    endpointChanged ||= approved !== previousUrl
+    const preset = PROVIDER_PRESETS[provider].baseUrl
+    baseUrl = approved === preset ? approved : ''
+    baseUrlEnc = baseUrl ? undefined : encryptSecret(approved)
+  }
+  if (!key && (!previous?.keyEnc || endpointChanged)) {
     throw new SettingsError(400, 'Введите API-ключ для этого подключения.')
   }
   const connection: StoredConnection = {
-    id: previous?.id ?? randomUUID(), name, provider, baseUrl,
+    id: previous?.id ?? randomUUID(), name, provider, baseUrl, ...(baseUrlEnc ? { baseUrlEnc } : {}),
     keyEnc: key ? encryptSecret(key) : previous!.keyEnc,
     revision: (previous?.revision ?? 0) + 1
   }
   if (previous) {
     record.connections[record.connections.indexOf(previous)] = connection
     // A new endpoint/key must pass a new check; an earlier result cannot validate it.
-    if (key || previous.baseUrl !== baseUrl || previous.provider !== provider) {
+    if (key || endpointChanged) {
       for (const model of record.models.filter(model => model.connectionId === previous.id)) delete model.test
     }
   } else record.connections.push(connection)
@@ -165,6 +216,10 @@ export async function changeProductSettings(kv: KeyValue, memberId: string, raw:
     await ensureInstalled(kv, memberId)
     const record = await readSettings(kv, memberId)
     switch (body.action) {
+      case 'setPrivacyMask':
+        if (typeof body.enabled !== 'boolean') throw new SettingsError(400, 'Укажите состояние защиты личных данных.')
+        record.privacyMask = body.enabled
+        break
       case 'saveConnection':
         saveConnection(record, body)
         break
@@ -226,7 +281,6 @@ export async function checkProductModel(kv: KeyValue, memberId: string, raw: unk
   const record = await readSettings(kv, memberId)
   const model = find(record.models, id, 'Модель')
   const connection = find(record.connections, model.connectionId, 'Подключение')
-  const base = providerBaseUrl(connection.provider, connection.baseUrl)
   let secret: string
   try {
     secret = decryptSecret(connection.keyEnc)
@@ -237,7 +291,7 @@ export async function checkProductModel(kv: KeyValue, memberId: string, raw: unk
   if (connection.provider === 'standAsr') {
     const audio = testAudioFile(body.audio, body.extension)
     try {
-      const message = await transcribeAudio(standAsrUrl(), secret, model.model, audio, 'ru', send)
+      const message = await transcribeAudio(resolveConnectionUrl(connection), secret, model.model, audio, 'ru', send)
       verdict = { ok: true, message: message.slice(0, 300) }
     } catch {
       verdict = { ok: false, message: 'Не удалось распознать тестовую запись.' }
@@ -245,13 +299,17 @@ export async function checkProductModel(kv: KeyValue, memberId: string, raw: unk
   } else if (connection.provider === 'standExtract') {
     const sample = extractSample(body.file, body.extension)
     try {
-      const result = await extractFile(standExtractUrl(), secret, sample, send)
+      const result = await extractFile(resolveConnectionUrl(connection), secret, sample, send)
       const preview = result.description ? `Описание изображения: ${result.description}` : result.text
       verdict = { ok: true, message: preview.slice(0, 275) + (result.truncated ? ' (результат обрезан)' : '') }
     } catch {
       verdict = { ok: false, message: 'Не удалось разобрать тестовый файл.' }
     }
-  } else verdict = await testTextModel(connection.provider, base, secret, model.model, send)
+  } else {
+    const baseUrl = resolveConnectionUrl(connection)
+    const kind = baseUrl === PROVIDER_PRESETS[connection.provider].baseUrl ? connection.provider : 'custom'
+    verdict = await testTextModel(kind, baseUrl, secret, model.model, send)
+  }
   const test = { ...verdict, at: Date.now() }
   let settings!: ProductSettingsView
   await withKeyLock(productSettingsKey(memberId), async () => {

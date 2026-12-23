@@ -3,7 +3,7 @@ import { requireProductAdmin } from '../../utils/productAccess'
 import { portalSegment } from '../../engine/address'
 import { loadEncKey } from '../../utils/secretCrypto'
 import { productJobSummary } from '../../utils/productQueue'
-import { standAsrUrl } from '../../utils/productMedia'
+import { resolveAudioModel } from '../../utils/productSettings'
 
 export default defineEventHandler(async (event) => {
   const { kv, memberId } = await requireProductAdmin(event)
@@ -12,7 +12,7 @@ export default defineEventHandler(async (event) => {
   const segment = portalSegment(memberId, loadEncKey(), 'product-text')
   let audioAvailable = false
   try {
-    audioAvailable = Boolean(standAsrUrl())
+    audioAvailable = Boolean(await resolveAudioModel(kv, memberId))
   } catch { /* Configuration diagnostics never return the operator URL. */ }
   return {
     engine: {

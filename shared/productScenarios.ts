@@ -21,6 +21,8 @@ export const SCENARIO_PROMPTS = {
   dialog_quality_criteria_generator: { scenario: 'crmQuality', json: true },
   client_dialogue_action_extraction: { scenario: 'crmActions', json: true },
   flows_recommendations: { scenario: 'flows', json: true },
+  landing_ai_site_input_enhance: { scenario: 'sites', json: true },
+  landing_ai_site_structure: { scenario: 'sites', json: true },
   landing_ai_site_moderation: { scenario: 'sites', json: true },
   landing_markup_site_moderation: { scenario: 'sites', json: true },
   meeting_summarization: { scenario: 'meetings', json: true }

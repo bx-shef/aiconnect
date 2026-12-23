@@ -10,12 +10,14 @@ import { productModeEnabled, type ProductSettingsView } from '#shared/productSet
 const b24 = useB24()
 const router = useRouter()
 const opening = ref(false)
+const portalDomain = ref('')
 const sliderRouted = useState('aiconnect-slider-routed', () => false)
 async function openSettings() {
   if (opening.value) return
   opening.value = true
   try {
     if (!await b24.openPage('aiconnect-settings', 'AI Connect — настройки')) await router.push('/settings')
+    else await refreshDashboard()
   } finally { opening.value = false }
 }
 const confirmation = useInstallConfirmation()
@@ -30,6 +32,13 @@ const loadError = ref('')
 const serverIssues = ref<ServerProblem[]>([])
 const appCode = ref('')
 const serverCheckMessage = ref('')
+
+async function refreshDashboard() {
+  if (!isAdmin.value || !product.value) return
+  try {
+    settings.value = await api.get<ProductSettingsView>('/api/settings', 5000)
+  } catch { /* Keep the last successful snapshot. */ }
+}
 
 /** Проверка сервера — только для администратора: сотруднику чинить это нечем. */
 async function checkServer(): Promise<void> {
@@ -48,6 +57,8 @@ async function checkServer(): Promise<void> {
 
 onMounted(async () => {
   if (!await b24.init()) return
+  const auth = b24.getOrThrow().auth.getAuthData()
+  portalDomain.value = auth ? auth.domain.replace(/^https?:\/\//, '') : ''
   const target = b24.sliderPlace()
   if (!sliderRouted.value && (target === 'aiconnect-settings' || target === 'aiconnect-help')) {
     sliderRouted.value = true
@@ -66,7 +77,7 @@ onMounted(async () => {
     await checkServer()
     if (product.value) {
       try {
-        settings.value = await api.get<ProductSettingsView>('/api/settings', 5000)
+        await refreshDashboard()
         void api.post('/api/settings/note', {}).catch((error) => {
           noteError.value = error instanceof Error ? error.message : 'Не удалось установить справку Note.'
         })
@@ -78,18 +89,31 @@ onMounted(async () => {
 
 <template>
   <InPortalGate>
-    <div class="p-4 sm:p-6 max-w-3xl mx-auto space-y-4">
-      <h1 class="text-xl font-semibold">
-        AI Connect
-      </h1>
-      <p v-if="product">
-        Подключайте собственные AI-модели к Битрикс24. Администратор управляет подключениями, моделями и сценариями.
-      </p>
-      <p v-else>
-        Приложение подключает вашу собственную AI-модель (ваш API-ключ) к BitrixGPT: она появится
-        в списках выбора модели в настройках BitrixGPT. Подключение провайдеров — в следующих версиях;
-        пока администратору доступен запись запросов BitrixGPT.
-      </p>
+    <main class="mx-auto flex max-w-4xl flex-col gap-4 px-4 pb-6 sm:px-6">
+      <B24PageHeader
+        title="AI Connect"
+        :description="product ? 'Подключайте собственные AI-модели к BitrixGPT.' : 'Исследование и запись запросов протокола BitrixGPT.'"
+        :b24ui="{ root: 'py-5 sm:py-7', title: 'text-2xl sm:text-3xl', description: 'mt-2 text-sm' }"
+      >
+        <template #headline>
+          <span class="text-sm break-words text-(--ui-color-base-3)">{{ portalDomain }}</span>
+        </template>
+        <template #links>
+          <B24Button
+            v-if="isAdmin && product"
+            color="air-secondary"
+            label="Настройки"
+            icon="i-bx24-outline-settings"
+            :disabled="opening"
+            data-testid="app-settings"
+            @click="openSettings"
+          />
+          <PortalFooter
+            v-if="product"
+            help-only
+          />
+        </template>
+      </B24PageHeader>
 
       <B24Alert
         v-if="installStatus"
@@ -139,20 +163,27 @@ onMounted(async () => {
         color="air-primary-warning"
         :title="noteError"
       />
-      <B24Button
-        v-if="isAdmin && product"
-        color="air-primary"
-        label="Открыть настройки"
-        :disabled="opening"
-        data-testid="app-settings"
-        @click="openSettings"
-      />
-      <p
+      <B24Card
         v-if="product && isAdmin && settings"
-        class="text-sm text-(--ui-color-base-2)"
       >
-        Подключений: {{ settings.connections.length }} · Моделей: {{ settings.models.length }}
-      </p>
+        <div class="flex flex-wrap justify-between gap-3">
+          <div>
+            <h2 class="font-semibold">
+              Подключения и модели
+            </h2>
+            <p class="text-sm text-(--ui-color-base-2)">
+              Сервисов: {{ settings.connections.length }} · моделей: {{ settings.models.length }}
+            </p>
+          </div>
+          <B24Button
+            v-if="!settings.models.length"
+            color="air-primary"
+            label="Настроить AI Connect"
+            :disabled="opening"
+            @click="openSettings"
+          />
+        </div>
+      </B24Card>
       <B24Button
         v-if="isAdmin && !product"
         color="air-primary"
@@ -166,7 +197,7 @@ onMounted(async () => {
         title="Не удалось узнать, кто открыл приложение"
         :description="loadError"
       />
-      <PortalFooter />
-    </div>
+      <PortalFooter :build-only="product" />
+    </main>
   </InPortalGate>
 </template>

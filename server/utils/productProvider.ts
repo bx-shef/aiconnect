@@ -7,28 +7,66 @@ export class SettingsError extends Error {
 }
 
 /** Custom addresses are explicitly approved by the deployment operator, not by a tenant. */
-function httpsBase(value: string): string {
+function apiBase(value: string): string {
   try {
     const url = new URL(value.trim())
-    if (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash) {
+    if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash) {
       return url.toString().replace(/\/+$/, '')
     }
   } catch { /* rejected below */ }
-  throw new SettingsError(400, 'Укажите корректный адрес HTTPS без логина, пароля и параметров.')
+  throw new SettingsError(400, 'Укажите корректный адрес HTTP или HTTPS без логина, пароля и параметров.')
 }
 
 export function providerBaseUrl(kind: ProviderKind, value: string, allowed = process.env.AICONNECT_PROVIDER_URLS ?? ''): string {
-  if (kind !== 'custom') return PROVIDER_PRESETS[kind].baseUrl
-  const url = httpsBase(value)
+  const preset = PROVIDER_PRESETS[kind].baseUrl
+  const url = apiBase(value || preset)
+  if (preset && url === preset) return url
   const approved = allowed.split(/[\s,]+/).filter(Boolean).map((s) => {
     try {
-      return httpsBase(s)
+      return apiBase(s)
     } catch {
       return ''
     }
   })
   if (!approved.includes(url)) throw new SettingsError(400, 'Этот адрес не разрешён сервером AI Connect.')
   return url
+}
+
+/** Addresses can carry credentials in path segments. Keep structured response keys intact. */
+export function redactProviderSecrets(text: string, key: string, baseUrl: string, structured = false): string {
+  const publicParts = new Set(['v1', 'v2', 'api', 'models-ai', 'asr', 'extract', 'audio', 'transcriptions'])
+  const pathSecrets: string[] = []
+  try {
+    const path = new URL(baseUrl).pathname.split('/')
+    for (const part of path) {
+      if (!part || publicParts.has(part.toLowerCase())) continue
+      pathSecrets.push(part)
+      try {
+        pathSecrets.push(decodeURIComponent(part))
+      } catch { /* Retain the original escaped segment. */ }
+    }
+  } catch { /* The literal address and key are still removed. */ }
+  const variants = (values: string[]) => [...new Set(values.filter(Boolean).flatMap(value => [value, JSON.stringify(value).slice(1, -1)]))]
+    .sort((a, b) => b.length - a.length)
+  const credentials = variants([key, baseUrl])
+  const segments = variants(pathSecrets)
+  const redact = (value: string) => {
+    let result = credentials.reduce((content, secret) => content.split(secret).join('[скрыто]'), value)
+    for (const segment of segments) {
+      // A short path can be a normal route name. Redact it as a token, preserving words and identifiers.
+      const escaped = segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      result = result.replace(new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'gu'), '[скрыто]')
+    }
+    return result
+  }
+  if (!structured) return redact(text)
+  const parsed = JSON.parse(text) as unknown
+  return JSON.stringify(parsed, function (this: unknown, property, value: unknown) {
+    if ((!Array.isArray(this) && redact(property) !== property) || (typeof value === 'number' && redact(String(value)) !== String(value))) {
+      throw new SettingsError(502, 'Provider returned credentials in a JSON field name or number')
+    }
+    return typeof value === 'string' ? redact(value) : value
+  })
 }
 
 const MAX_REPLY_BYTES = 64 * 1024
@@ -131,7 +169,7 @@ export async function testTextModel(kind: ProviderKind, baseUrl: string, key: st
     const body = await readSmallJson(response) as { choices?: { message?: { content?: unknown } }[] } | null
     const content = body?.choices?.[0]?.message?.content
     if (typeof content !== 'string' || !content.trim()) return { ok: false, message: 'Модель не вернула текстовый ответ.' }
-    return { ok: true, message: content.split(key).join('[скрыто]').trim().slice(0, 300) }
+    return { ok: true, message: redactProviderSecrets(content, key, baseUrl).trim().slice(0, 300) }
   } catch {
     return { ok: false, message: 'Не удалось получить ответ модели. Проверьте доступность провайдера.' }
   }

@@ -22,6 +22,7 @@ export interface ConnectionView {
   name: string
   provider: ProviderKind
   baseUrl: string
+  hasBaseUrl?: boolean
   hasKey: boolean
 }
 
@@ -46,6 +47,7 @@ export interface ProductSettingsView {
   defaultTextModelId: string | null
   defaultAudioModelId: string | null
   textRoutes: TextRoutes
+  privacyMask: boolean
 }
 
 export function productModeEnabled(value: unknown): boolean {

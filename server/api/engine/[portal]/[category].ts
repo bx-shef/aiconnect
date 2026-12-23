@@ -14,7 +14,7 @@ import { productModeEnabled } from '#shared/productSettings'
 import { memberIdFromSegment } from '../../../engine/address'
 import { enqueueProductRequest } from '../../../utils/productQueue'
 import { SettingsError } from '../../../utils/productProvider'
-import { standAsrUrl } from '../../../utils/productMedia'
+import { resolveAudioModel } from '../../../utils/productSettings'
 
 const windows = new SlidingWindow()
 const CALLBACK_TIMEOUT_MS = 10_000
@@ -38,7 +38,7 @@ export default defineEventHandler(async (event) => {
     }
     if (category === 'audio' || category === 'call') {
       try {
-        standAsrUrl()
+        await resolveAudioModel(kv, memberId)
       } catch {
         throw createError({ statusCode: 503, statusMessage: 'audio engine not configured' })
       }

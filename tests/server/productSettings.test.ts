@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { checkProductModel, changeProductSettings, getProductSettings } from '../../server/utils/productSettings'
+import { checkProductModel, changeProductSettings, getProductSettings, resolveAudioModel, resolveTextModel } from '../../server/utils/productSettings'
 import { providerBaseUrl } from '../../server/utils/productProvider'
+import { mediaProviderUrl } from '../../server/utils/productMedia'
 import { removePortal, saveInstall, productSettingsKey, type KeyValue } from '../../server/utils/tokenStore'
 
 const data = new Map<string, unknown>()
@@ -48,6 +49,20 @@ describe('tenant product settings', () => {
     expect((await getProductSettings(kv, 'one')).connections[0]?.provider).toBe('deepseek')
   })
 
+  it.each(['deepseek', 'openai', 'custom'] as const)('allows a configured local API address for %s', async (provider) => {
+    const baseUrl = 'http://local-model:8000/v1'
+    vi.stubEnv('AICONNECT_PROVIDER_URLS', baseUrl)
+    const settings = await changeProductSettings(kv, 'one', { action: 'saveConnection', provider, name: 'Local', baseUrl, key: secret })
+    const connection = settings.connections[0]!
+    expect(connection).toMatchObject({ baseUrl, hasBaseUrl: true })
+    const withModel = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'Local model', model: 'local', connectionId: connection.id })
+    expect(await resolveTextModel(kv, 'one')).toMatchObject({ baseUrl, provider: 'custom', key: secret })
+    const send = vi.fn(async () => Response.json({ choices: [{ message: { content: 'OK' } }] })) as unknown as typeof fetch
+    expect((await checkProductModel(kv, 'one', { id: withModel.models[0]!.id }, send)).test.ok).toBe(true)
+    expect(send).toHaveBeenCalledWith(baseUrl + '/chat/completions', expect.objectContaining({ body: expect.stringContaining('"max_tokens"') }))
+    expect(JSON.stringify(data.get(productSettingsKey('one')))).not.toContain(baseUrl)
+  })
+
   it('sends the selected model to the approved endpoint and stores its test outcome', async () => {
     const { model } = await configure()
     const send = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: 'AI Connect OK' } }] }))) as unknown as typeof fetch
@@ -69,19 +84,48 @@ describe('tenant product settings', () => {
   })
 
   it('keeps file extraction as a separate diagnostic connection and does not persist the file contents', async () => {
-    vi.stubEnv('AICONNECT_STAND_EXTRACT_URL', 'https://extract.example.test/secret/v1')
+    vi.stubEnv('AICONNECT_STAND_EXTRACT_URL', 'https://operator.example.test/v1')
+    vi.stubEnv('AICONNECT_PROVIDER_URLS', 'https://extract.example.test/secret/v1')
     const { model } = await configure()
-    const connected = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Files', provider: 'standExtract', key: 'test-extract-key' })
+    const connected = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Files', provider: 'standExtract', baseUrl: 'https://extract.example.test/secret/v1', key: 'test-extract-key' })
     const settings = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'File extract', model: 'file-extract', connectionId: connected.connections[1]!.id })
     const fileModel = settings.models.find(item => item.category === 'file')!
     expect(settings.defaultTextModelId).toBe(model.id)
     expect(settings.defaultAudioModelId).toBeNull()
-    expect(JSON.stringify(settings)).not.toContain('extract.example.test')
+    expect(JSON.stringify(settings)).not.toContain('/secret/v1')
+    expect(JSON.stringify(data.get(productSettingsKey('one')))).not.toContain('/secret/v1')
     const send = vi.fn(async () => Response.json({ text: 'Synthetic extracted file content' })) as unknown as typeof fetch
     const result = await checkProductModel(kv, 'one', { id: fileModel.id, file: Buffer.from('synthetic file').toString('base64'), extension: 'txt' }, send)
+    expect(send).toHaveBeenCalledWith('https://extract.example.test/secret/v1/extract', expect.anything())
     expect(result.test.message).toContain('Synthetic extracted file content')
     expect(JSON.stringify(data.get(productSettingsKey('one')))).not.toContain('Synthetic extracted file content')
+    vi.stubEnv('AICONNECT_PROVIDER_URLS', '')
+    vi.mocked(send).mockClear()
+    expect((await checkProductModel(kv, 'one', { id: fileModel.id, file: Buffer.from('synthetic file').toString('base64'), extension: 'txt' }, send)).test.ok).toBe(false)
+    expect(send).not.toHaveBeenCalled()
     await expect(changeProductSettings(kv, 'one', { action: 'setAudioModel', id: fileModel.id })).rejects.toMatchObject({ status: 400 })
+  })
+
+  it('uses the tenant endpoint for ASR instead of the operator fallback, and preserves the saved address on rename', async () => {
+    const baseUrl = 'https://client-asr.example.test/private/v1'
+    vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://operator.example.test/v1')
+    vi.stubEnv('AICONNECT_PROVIDER_URLS', baseUrl)
+    await expect(changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'ASR', provider: 'standAsr', key: secret })).rejects.toMatchObject({ status: 400 })
+    await expect(changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'ASR', provider: 'standAsr', baseUrl: 'https://unapproved.example.test/v1', key: secret })).rejects.toMatchObject({ status: 400 })
+    const connected = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'ASR', provider: 'standAsr', baseUrl, key: secret })
+    const connection = connected.connections[0]!
+    expect(connection).toMatchObject({ baseUrl: 'https://client-asr.example.test/…/v1', hasBaseUrl: true })
+    expect(JSON.stringify(data.get(productSettingsKey('one')))).not.toContain(baseUrl)
+    await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'ASR', model: 'large-v3-turbo', connectionId: connection.id })
+    await changeProductSettings(kv, 'one', { action: 'saveConnection', id: connection.id, name: 'Renamed', provider: 'standAsr' })
+    expect(await resolveAudioModel(kv, 'one')).toMatchObject({ baseUrl, key: secret })
+    await expect(changeProductSettings(kv, 'one', { action: 'saveConnection', id: connection.id, name: 'ASR', provider: 'standAsr', baseUrl: 'https://operator.example.test/v1' })).rejects.toMatchObject({ status: 400 })
+    vi.stubEnv('AICONNECT_PROVIDER_URLS', '')
+    await expect(resolveAudioModel(kv, 'one')).rejects.toMatchObject({ status: 400 })
+    // Previously installed connections have no encrypted address and use their original operator endpoint.
+    const stored = data.get(productSettingsKey('one')) as { connections: { baseUrlEnc?: string }[] }
+    delete stored.connections[0]!.baseUrlEnc
+    expect(await resolveAudioModel(kv, 'one')).toMatchObject({ baseUrl: 'https://operator.example.test/v1' })
   })
 
   it('keeps the installation available for retry if settings cleanup fails', async () => {
@@ -101,11 +145,20 @@ describe('tenant product settings', () => {
 })
 
 describe('provider targets', () => {
+  it('does not split a single legacy media endpoint at commas', () => {
+    const endpoint = 'https://example.test/secret,second/v1'
+    vi.stubEnv('AICONNECT_STAND_ASR_URL', endpoint)
+    vi.stubEnv('AICONNECT_PROVIDER_URLS', '')
+    expect(mediaProviderUrl('standAsr', endpoint)).toBe(endpoint)
+    expect(() => mediaProviderUrl('standAsr', 'https://example.test/secret')).toThrow()
+  })
   it('only allows exact approved HTTPS addresses for custom providers', () => {
     const approved = 'https://api.example.com/v1'
     expect(providerBaseUrl('custom', approved + '/', approved)).toBe(approved)
     expect(() => providerBaseUrl('custom', 'https://api.example.com/v2', approved)).toThrow()
-    expect(() => providerBaseUrl('custom', 'http://localhost', 'http://localhost')).toThrow()
-    expect(providerBaseUrl('deepseek', 'https://evil.example')).toBe('https://api.deepseek.com/v1')
+    expect(() => providerBaseUrl('custom', 'http://localhost', '')).toThrow()
+    expect(providerBaseUrl('custom', 'http://asr:8000/v1', 'http://asr:8000/v1')).toBe('http://asr:8000/v1')
+    expect(() => providerBaseUrl('deepseek', 'https://evil.example', '')).toThrow()
+    expect(providerBaseUrl('deepseek', '', '')).toBe('https://api.deepseek.com/v1')
   })
 })

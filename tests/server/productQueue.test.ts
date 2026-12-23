@@ -62,8 +62,102 @@ describe('durable product queue', () => {
     await processTextJob(kv, 'one', send, Date.now() + 1000)
     await processTextJob(kv, 'one', send, Date.now() + 7000)
     expect(calls.filter(url => url.includes('deepseek.com'))).toHaveLength(1)
-    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'delivered', modelAttempts: 1, callbackAttempts: 2, outcome: 'success' })
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'delivered', modelAttempts: 1, callbackAttempts: 2, outcome: 'success', privacyMask: true, privacyCounts: expect.objectContaining({ ТЕЛЕФОН: 1 }) })
     expect(JSON.stringify(data.get(productJobsKey('one')))).not.toContain('payload')
+  })
+
+  it('honors an explicit portal opt-out and records that masking was disabled', async () => {
+    expect((await getProductSettings(kv, 'one')).privacyMask).toBe(true)
+    await changeProductSettings(kv, 'one', { action: 'setPrivacyMask', enabled: false })
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) {
+        expect(init.body).toContain('375291234567')
+        return Response.json({ choices: [{ message: { content: 'OK' } }] })
+      }
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request())
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ privacyMask: false, state: 'delivered', outcome: 'success' })
+    expect((await productJobSummary(kv, 'one'))[0]?.privacyCounts).toBeUndefined()
+  })
+
+  it.each([[true, 'private-token'], [false, 'private-token'], [true, 'ab1234'], [false, 'ab1234']] as const)('uses a text override and removes endpoint credentials from callback (masking %s, path %s)', async (enabled, capability) => {
+    const baseUrl = `http://model:8000/${capability}/v1`
+    vi.stubEnv('AICONNECT_PROVIDER_URLS', baseUrl)
+    const current = await getProductSettings(kv, 'one')
+    await changeProductSettings(kv, 'one', { action: 'saveConnection', id: current.connections[0]!.id, name: 'Local DeepSeek', provider: 'deepseek', baseUrl, key: 'new-key' })
+    await changeProductSettings(kv, 'one', { action: 'setPrivacyMask', enabled })
+    const calls: { url: string, body: string }[] = []
+    const send = (async (url: string, init: RequestInit) => {
+      calls.push({ url, body: String(init.body) })
+      return url === baseUrl + '/chat/completions'
+        ? Response.json({ choices: [{ message: { content: 'URL ' + baseUrl + ' ' + capability + ' new-key' } }] })
+        : new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request())
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect(calls.map(item => item.url)).toEqual([baseUrl + '/chat/completions', callback])
+    expect(calls[1]?.body).not.toContain(capability)
+    expect(calls[1]?.body).not.toContain('new-key')
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', state: 'delivered', privacyMask: enabled })
+  })
+
+  it('preserves structured callback keys for a short local API path', async () => {
+    const baseUrl = 'http://model:8000/a/v1'
+    vi.stubEnv('AICONNECT_PROVIDER_URLS', baseUrl)
+    const current = await getProductSettings(kv, 'one')
+    await changeProductSettings(kv, 'one', { action: 'saveConnection', id: current.connections[0]!.id, name: 'Local DeepSeek', provider: 'deepseek', baseUrl, key: 'new-key' })
+    const answer = JSON.stringify({ scriptSelection: { scriptId: '2', confidence: 89, rationale: 'Match a' } })
+    const send = (async (url: string, init: RequestInit) => {
+      if (url === baseUrl + '/chat/completions') return Response.json({ choices: [{ message: { content: answer } }] })
+      expect(url).toBe(callback)
+      expect(JSON.parse(JSON.parse(String(init.body)).result)).toEqual({ scriptSelection: { scriptId: '2', confidence: 89, rationale: 'Match [скрыто]' } })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'dialog_script_selector', payload_markers: { scripts: '[{"id":1},{"id":2}]' } }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', scenario: 'crmQuality', state: 'delivered' })
+  })
+
+  it.each([
+    ['ab1234', { ab1234: 'ok' }],
+    ['123456', { value: 123456 }]
+  ] as const)('rejects structured results exposing a path secret as a key or number (%s)', async (capability, answer) => {
+    const baseUrl = `http://model:8000/${capability}/v1`
+    vi.stubEnv('AICONNECT_PROVIDER_URLS', baseUrl)
+    const current = await getProductSettings(kv, 'one')
+    await changeProductSettings(kv, 'one', { action: 'saveConnection', id: current.connections[0]!.id, name: 'Local DeepSeek', provider: 'deepseek', baseUrl, key: 'new-key' })
+    const send = (async (url: string) => {
+      if (url === baseUrl + '/chat/completions') return Response.json({ choices: [{ message: { content: JSON.stringify(answer) } }] })
+      expect(url).toBe(errorCallback)
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ response_format: 'json' }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', state: 'delivered' })
+  })
+
+  it('preserves JSON arrays when a local route name equals an internal array index', async () => {
+    const baseUrl = 'http://model:8000/0/v1'
+    vi.stubEnv('AICONNECT_PROVIDER_URLS', baseUrl)
+    const current = await getProductSettings(kv, 'one')
+    await changeProductSettings(kv, 'one', { action: 'saveConnection', id: current.connections[0]!.id, name: 'Local DeepSeek', provider: 'deepseek', baseUrl, key: 'new-key' })
+    const answer = JSON.stringify({ items: ['first', 'second'] })
+    const send = (async (url: string, init: RequestInit) => {
+      if (url === baseUrl + '/chat/completions') return Response.json({ choices: [{ message: { content: answer } }] })
+      expect(url).toBe(callback)
+      expect(JSON.parse(String(init.body)).result).toBe(answer)
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ response_format: 'json' }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', state: 'delivered' })
   })
 
   it('retains completed journal metadata after the callback TTL and records reported tokens', async () => {
@@ -191,14 +285,75 @@ describe('durable product queue', () => {
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered' })
   })
 
+  it('delivers the string script ID requested by the live CRM selector', async () => {
+    const answer = JSON.stringify({ scriptSelection: { scriptId: '2', confidence: 89, rationale: 'Match' } })
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) {
+        expect(JSON.parse(String(init.body)).response_format).toEqual({ type: 'json_object' })
+        return Response.json({ choices: [{ message: { content: answer }, finish_reason: 'stop' }] })
+      }
+      expect(url).toBe(callback)
+      expect(JSON.parse(String(init.body))).toEqual({ result: answer })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'dialog_script_selector', payload_markers: { scripts: '[{"id":1},{"id":2}]' } }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', scenario: 'crmQuality', state: 'delivered' })
+  })
+
+  it('routes page structure through the sites model and requests JSON even for an HTML response format', async () => {
+    const settings = await getProductSettings(kv, 'one')
+    const configured = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'Sites', model: 'deepseek-v4-pro', connectionId: settings.connections[0]!.id })
+    await changeProductSettings(kv, 'one', { action: 'setScenarioModel', scenario: 'sites', id: configured.models[1]!.id })
+    const answer = JSON.stringify({ blocks: [{
+      context: 'Introduction', navigation_title: 'Home', goal: 'Inform', outline: 'Images: 0', content: 'Pump',
+      style: 'Minimal', palette: 'Blue', images_count: 0
+    }] })
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) {
+        expect(JSON.parse(String(init.body))).toMatchObject({ model: 'deepseek-v4-pro', response_format: { type: 'json_object' } })
+        return Response.json({ choices: [{ message: { content: answer }, finish_reason: 'stop' }] })
+      }
+      expect(url).toBe(callback)
+      expect(JSON.parse(String(init.body))).toEqual({ result: answer })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'landing_ai_site_structure', response_format: 'html' }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', scenario: 'sites', state: 'delivered' })
+  })
+
+  it('sends an error callback when the site model exceeds the block range from the incoming prompt', async () => {
+    const blocks = Array.from({ length: 11 }, (_, index) => ({
+      context: 'Introduction', navigation_title: `Section ${index + 1}`, goal: 'Inform', outline: 'Images: 0',
+      content: 'Pump', style: 'Minimal', palette: 'Blue', images_count: 0
+    }))
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) return Response.json({ choices: [{ message: { content: JSON.stringify({ blocks }) }, finish_reason: 'stop' }] })
+      expect(url).toBe(errorCallback)
+      expect(JSON.parse(String(init.body))).toMatchObject({ api_request_completed: true })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({
+      payload_provider: 'prompt', payload_raw: 'landing_ai_site_structure',
+      prompt: 'count = independently choose an integer from 6 to 10 depending on topic complexity and the natural page length'
+    }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered' })
+  })
+
   it('routes audio to a separate ASR model and never sends the signed file URL to the provider', async () => {
-    vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://asr.example.test/private/v1')
-    const added = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', key: 'asr-key' })
+    vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://operator.example.test/v1')
+    vi.stubEnv('AICONNECT_PROVIDER_URLS', 'https://asr.example.test/private/v1')
+    const added = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', baseUrl: 'https://asr.example.test/private/v1', key: 'asr-key' })
     const configured = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'ASR', model: 'large-v3-turbo', connectionId: added.connections[1]!.id })
     const modelId = configured.models.find(model => model.category === 'audio')!.id
     expect(configured.defaultAudioModelId).toBe(modelId)
     expect(configured.defaultTextModelId).not.toBe(modelId)
-    expect(JSON.stringify(configured)).not.toContain('asr.example.test')
+    expect(JSON.stringify(configured)).not.toContain('/private/v1')
     await expect(changeProductSettings(kv, 'one', { action: 'setDefaultModel', id: modelId })).rejects.toMatchObject({ status: 400 })
     await expect(changeProductSettings(kv, 'one', { action: 'setScenarioModel', scenario: 'flows', id: modelId })).rejects.toMatchObject({ status: 400 })
     const media = 'https://cdn-ru.bitrix24.ru/private/audio.mp3'
@@ -211,7 +366,7 @@ describe('durable product queue', () => {
         expect(init.headers).toBeUndefined()
         return new Response(Uint8Array.from([0x49, 0x44, 0x33, 0, 0]), { headers: { 'Content-Type': 'audio/mpeg' } })
       }
-      if (url.includes('asr.example.test')) {
+      if (url === 'https://asr.example.test/private/v1/audio/transcriptions') {
         const form = init.body as FormData
         expect(form.get('model')).toBe('large-v3-turbo')
         expect(form.get('file')).toBeInstanceOf(Blob)
@@ -242,7 +397,7 @@ describe('durable product queue', () => {
 
   it('returns the call transcription structure, including timestamps, via the product callback', async () => {
     vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://asr.example.test/private/v1')
-    const added = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', key: 'asr-key' })
+    const added = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', baseUrl: 'https://asr.example.test/private/v1', key: 'asr-key' })
     await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'ASR', model: 'large-v3-turbo', connectionId: added.connections[1]!.id })
     const media = 'https://cdn-ru.bitrix24.ru/private/call.mp4'
     const send = (async (url: string, init: RequestInit) => {
