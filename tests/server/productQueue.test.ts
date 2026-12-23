@@ -217,8 +217,10 @@ describe('durable product queue', () => {
   })
 
   it.each([
-    { payload_prompt_text: 'Template: marker.user_message, marker.original_message', payload_markers: { user_message: 'Упаковка проверена.' } },
-    { payload_prompt_text: 'Another template', payload_markers: {} }
+    { payload_prompt_text: 'Template: marker.user_message, marker.original_message', payload_markers: { current_result: {}, user_message: 'Упаковка проверена.' } },
+    { payload_prompt_text: 'Another template', payload_markers: {} },
+    { payload_prompt_text: 'Template: marker.user_message, marker.original_message', payload_markers: '{"user_message":"Упаковка проверена."}' },
+    { payload_prompt_text: 'Template: marker.user_message, marker.original_message', payload_markers: null }
   ])('keeps free text requests outside the measured empty-template contract', async (context) => {
     const send = vi.fn(async (url: string) => {
       if (url.includes('deepseek.com')) return Response.json({ choices: [{ message: { content: 'Упаковка проверена.' } }] })

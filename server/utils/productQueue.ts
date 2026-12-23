@@ -134,11 +134,12 @@ function readRequest(raw: string, domain: string, category: 'text' | 'audio' | '
   }
   const number = Number(body.max_tokens)
   const promptCode = scenarioPrompt(body.payload_raw, body.payload_provider)
-  const markers = body.payload_markers && typeof body.payload_markers === 'object' ? body.payload_markers as Record<string, unknown> : {}
+  const markers = body.payload_markers && typeof body.payload_markers === 'object' && !Array.isArray(body.payload_markers) ? body.payload_markers as Record<string, unknown> : undefined
   const missingUserCommand = body.payload_provider === 'prompt' && body.payload_raw === 'zero_prompt'
     && typeof body.payload_prompt_text === 'string'
     && body.payload_prompt_text.includes('marker.user_message') && body.payload_prompt_text.includes('marker.original_message')
     && body.prompt.includes('Follow the request that is provided in the . Use  as context.')
+    && markers !== undefined && Object.hasOwn(markers, 'current_result')
     && [markers.user_message, markers.original_message].every(value => value == null || (typeof value === 'string' && !value.trim()))
   return {
     input: {
