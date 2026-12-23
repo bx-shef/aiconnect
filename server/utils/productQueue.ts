@@ -307,7 +307,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
             kind: model.provider, model: model.model, key: model.key, baseUrl: model.baseUrl,
             messages, maxTokens: input.maxTokens, json: input.json
           }, send, (tokens) => { totalTokens = tokens })
-          const restored = redactProviderSecrets(shield ? shield.restore(answer) : answer, model.key, model.provider === 'custom' ? model.baseUrl : '')
+          const restored = redactProviderSecrets(shield ? shield.restore(answer) : answer, model.key, model.provider === 'custom' ? model.baseUrl : '', input.json)
           callback = { url: input.callbackUrl, body: { result: validateScenarioResult(input.promptCode, restored, input.constraints) } }
         }
       } catch (error) {

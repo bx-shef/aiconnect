@@ -32,20 +32,36 @@ export function providerBaseUrl(kind: ProviderKind, value: string, allowed = pro
   return url
 }
 
-/** Addresses may carry a credential in their path. Never echo it in test previews. */
-export function redactProviderSecrets(text: string, key: string, baseUrl: string): string {
+/** Addresses can carry credentials in path segments. Keep structured response keys intact. */
+export function redactProviderSecrets(text: string, key: string, baseUrl: string, structured = false): string {
   const publicParts = new Set(['v1', 'v2', 'api', 'models-ai', 'asr', 'extract', 'audio', 'transcriptions'])
-  const secrets = [key, baseUrl]
+  const pathSecrets: string[] = []
   try {
     const path = new URL(baseUrl).pathname.split('/')
     for (const part of path) {
       if (!part || publicParts.has(part.toLowerCase())) continue
-      secrets.push(part, decodeURIComponent(part))
+      pathSecrets.push(part, decodeURIComponent(part))
     }
   } catch { /* The literal address and key are still removed. */ }
-  const variants = secrets.flatMap(secret => [secret, JSON.stringify(secret).slice(1, -1)])
-  return [...new Set(variants.filter(Boolean))].sort((a, b) => b.length - a.length)
-    .reduce((result, secret) => result.split(secret).join('[скрыто]'), text)
+  const variants = (values: string[]) => [...new Set(values.filter(Boolean).flatMap(value => [value, JSON.stringify(value).slice(1, -1)]))]
+    .sort((a, b) => b.length - a.length)
+  const credentials = variants([key, baseUrl])
+  const segments = variants(pathSecrets)
+  const redact = (value: string) => {
+    let result = credentials.reduce((content, secret) => content.split(secret).join('[скрыто]'), value)
+    for (const segment of segments) {
+      // A short path can be a normal route name. Redact it as a token, preserving words and identifiers.
+      const escaped = segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      result = result.replace(new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'gu'), '[скрыто]')
+    }
+    return result
+  }
+  if (!structured) return redact(text)
+  const parsed = JSON.parse(text) as unknown
+  return JSON.stringify(parsed, (property, value: unknown) => {
+    if (credentials.some(secret => property.includes(secret))) throw new SettingsError(502, 'Provider returned credentials in a JSON field name')
+    return typeof value === 'string' ? redact(value) : value
+  })
 }
 
 const MAX_REPLY_BYTES = 64 * 1024

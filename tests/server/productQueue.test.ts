@@ -105,6 +105,24 @@ describe('durable product queue', () => {
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', state: 'delivered', privacyMask: enabled })
   })
 
+  it('preserves structured callback keys for a short local API path', async () => {
+    const baseUrl = 'http://model:8000/a/v1'
+    vi.stubEnv('AICONNECT_PROVIDER_URLS', baseUrl)
+    const current = await getProductSettings(kv, 'one')
+    await changeProductSettings(kv, 'one', { action: 'saveConnection', id: current.connections[0]!.id, name: 'Local DeepSeek', provider: 'deepseek', baseUrl, key: 'new-key' })
+    const answer = JSON.stringify({ scriptSelection: { scriptId: '2', confidence: 89, rationale: 'Match a' } })
+    const send = (async (url: string, init: RequestInit) => {
+      if (url === baseUrl + '/chat/completions') return Response.json({ choices: [{ message: { content: answer } }] })
+      expect(url).toBe(callback)
+      expect(JSON.parse(JSON.parse(String(init.body)).result)).toEqual({ scriptSelection: { scriptId: '2', confidence: 89, rationale: 'Match [скрыто]' } })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'dialog_script_selector', payload_markers: { scripts: '[{"id":1},{"id":2}]' } }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', scenario: 'crmQuality', state: 'delivered' })
+  })
+
   it('retains completed journal metadata after the callback TTL and records reported tokens', async () => {
     vi.useFakeTimers()
     try {
