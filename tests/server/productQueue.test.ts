@@ -452,6 +452,25 @@ describe('durable product queue', () => {
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', modelAttempts: 1, state: 'delivered', failureReason: 'invalidScenarioResult' })
   })
 
+  it('does not schedule another provider call if site correction is rate limited', async () => {
+    let calls = 0
+    const send = (async (url: string) => {
+      if (url.includes('deepseek.com')) {
+        calls++
+        return calls === 1
+          ? Response.json({ choices: [{ message: { content: '{"blocks":[]}' }, finish_reason: 'stop' }], usage: { total_tokens: 25 } })
+          : new Response(null, { status: 429 })
+      }
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'landing_ai_site_structure' }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    await processTextJob(kv, 'one', send, Date.now() + 6000)
+    expect(calls).toBe(2)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', modelAttempts: 2, state: 'delivered', failureReason: 'providerHttp', totalTokens: 25 })
+  })
+
   it('routes the measured site HTML prompt to the configured sites model without forcing JSON', async () => {
     const settings = await getProductSettings(kv, 'one')
     const configured = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'Sites', model: 'deepseek-v4-pro', connectionId: settings.connections[0]!.id })

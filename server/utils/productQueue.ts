@@ -336,8 +336,8 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
           try {
             result = await complete(messages)
           } catch (error) {
-            // A full provider call and callback must still fit the portal's deadline.
-            if (!(error instanceof SiteStructureError) || job.expiresAt - Date.now() < 70_000) throw error
+            // Reserve the provider and callback timeouts plus a small scheduling margin.
+            if (!(error instanceof SiteStructureError) || job.expiresAt - Date.now() < 75_000) throw error
             correctionAttempted = true
             if (!await updateJob(kv, memberId, job.id, (item) => {
               item.modelAttempts++
