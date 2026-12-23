@@ -194,6 +194,46 @@ describe('durable product queue', () => {
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'delivered', outcome: 'error' })
   })
 
+  it('reports an empty rendered task result command without paying for a model call', async () => {
+    const send = vi.fn(async (url: string, init: RequestInit) => {
+      expect(url).toBe(errorCallback)
+      expect(JSON.parse(String(init.body))).toMatchObject({
+        code: 422, api_request_completed: false,
+        message: expect.stringContaining('Битрикс24 не передал текст команды')
+      })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({
+      prompt: 'Follow the request that is provided in the . Use  as context. Respond in Russian.',
+      payload_prompt_text: 'Template: marker.user_message, marker.original_message, current_result',
+      payload_provider: 'prompt', payload_raw: 'zero_prompt', payload_markers: { current_result: {}, language: 'Russian' }
+    }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({
+      state: 'delivered', outcome: 'error', modelAttempts: 0, failureReason: 'missingUserCommand'
+    })
+  })
+
+  it.each([
+    { payload_prompt_text: 'Template: marker.user_message, marker.original_message', payload_markers: { user_message: 'Упаковка проверена.' } },
+    { payload_prompt_text: 'Another template', payload_markers: {} }
+  ])('keeps free text requests outside the measured empty-template contract', async (context) => {
+    const send = vi.fn(async (url: string) => {
+      if (url.includes('deepseek.com')) return Response.json({ choices: [{ message: { content: 'Упаковка проверена.' } }] })
+      expect(url).toBe(callback)
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({
+      prompt: 'Follow the request that is provided in the . Use  as context.',
+      payload_provider: 'prompt', payload_raw: 'zero_prompt', ...context
+    }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'delivered', outcome: 'success', modelAttempts: 1 })
+  })
+
   it('clears the queue on uninstall', async () => {
     await enqueueTextRequest(kv, 'one', request())
     await removePortal(kv, 'one')

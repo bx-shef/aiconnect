@@ -6,7 +6,7 @@ import { checkCallbackUrl } from './spy'
 import { completeTextModel, redactProviderSecrets, SettingsError } from './productProvider'
 import { resolveAudioModel, resolveTextModel } from './productSettings'
 import { Shield } from './privacy/shield'
-import { SCENARIO_PROMPTS, scenarioPrompt, type ScenarioPrompt, type TextScenario } from '#shared/productScenarios'
+import { MISSING_USER_COMMAND_MESSAGE, SCENARIO_PROMPTS, scenarioPrompt, type ScenarioPrompt, type TextScenario } from '#shared/productScenarios'
 import { scenarioConstraints, validateScenarioResult } from './productScenarioResult'
 import { downloadAudio, downloadRecording, recognizeAudio, transcribeAudio, validateMediaUrl } from './productMedia'
 import { requireProductLicense } from './productLicense'
@@ -25,6 +25,7 @@ interface RequestInput {
   errorCallbackUrl: string
   promptCode?: ScenarioPrompt
   constraints?: ReturnType<typeof scenarioConstraints>
+  missingUserCommand?: boolean
   audio?: { url: string, extension: string, mime: string, language: string }
 }
 
@@ -54,6 +55,7 @@ interface Job {
   totalTokens?: number
   privacyMask?: boolean
   privacyCounts?: Record<string, number>
+  failureReason?: 'missingUserCommand'
 }
 
 const MAX_ACTIVE = 32
@@ -132,6 +134,12 @@ function readRequest(raw: string, domain: string, category: 'text' | 'audio' | '
   }
   const number = Number(body.max_tokens)
   const promptCode = scenarioPrompt(body.payload_raw, body.payload_provider)
+  const markers = body.payload_markers && typeof body.payload_markers === 'object' ? body.payload_markers as Record<string, unknown> : {}
+  const missingUserCommand = body.payload_provider === 'prompt' && body.payload_raw === 'zero_prompt'
+    && typeof body.payload_prompt_text === 'string'
+    && body.payload_prompt_text.includes('marker.user_message') && body.payload_prompt_text.includes('marker.original_message')
+    && body.prompt.includes('Follow the request that is provided in the . Use  as context.')
+    && [markers.user_message, markers.original_message].every(value => value == null || (typeof value === 'string' && !value.trim()))
   return {
     input: {
       prompt: body.prompt,
@@ -141,7 +149,8 @@ function readRequest(raw: string, domain: string, category: 'text' | 'audio' | '
       callbackUrl: validCallback(body.callbackUrl, domain),
       errorCallbackUrl: validCallback(body.errorCallbackUrl, domain),
       promptCode,
-      constraints: scenarioConstraints(promptCode, body.payload_markers, body.prompt)
+      constraints: scenarioConstraints(promptCode, body.payload_markers, body.prompt),
+      missingUserCommand: missingUserCommand || undefined
     },
     ttl: duration
   }
@@ -186,7 +195,7 @@ export async function productJobSummary(kv: KeyValue, memberId: string) {
     id: job.id, state: job.state, createdAt: job.createdAt, model: job.model,
     modelAttempts: job.modelAttempts, callbackAttempts: job.callbackAttempts, status: job.status,
     outcome: job.outcome, scenario: job.scenario, category: job.category ?? 'text', trackCount: job.trackCount, trackFallback: job.trackFallback, finishedAt: job.finishedAt, totalTokens: job.totalTokens,
-    privacyMask: job.privacyMask, privacyCounts: job.privacyCounts
+    privacyMask: job.privacyMask, privacyCounts: job.privacyCounts, failureReason: job.failureReason
   }))
 }
 
@@ -248,6 +257,13 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
       let totalTokens: number | undefined
       try {
         await requireProductLicense(kv, memberId)
+        if (input.missingUserCommand) {
+          await updateJob(kv, memberId, job.id, (item) => {
+            item.failureReason = 'missingUserCommand'
+            prepareCallback(item, { url: input.errorCallbackUrl, body: { message: MISSING_USER_COMMAND_MESSAGE, code: 422, api_request_completed: false } })
+          })
+          return
+        }
         if (input.audio) {
           if (!await updateJob(kv, memberId, job.id, (item) => {
             item.state = 'downloading'
