@@ -5,7 +5,7 @@ import SettingsCard from '~/components/SettingsCard.vue'
 import SettingsRow from '~/components/SettingsRow.vue'
 import { PROVIDER_PRESETS, productModeEnabled, type ConnectionView, type ModelView, type ModelTest, type ProductSettingsView, type ProviderKind } from '#shared/productSettings'
 import { engineState, executeRegistrationPlan, parseEngineList, registerPlan, unregisterPlan, type EngineRecord, type SpyEngine } from '~/utils/spy'
-import { MISSING_USER_COMMAND_MESSAGE, TEXT_SCENARIOS, type TextScenario } from '#shared/productScenarios'
+import { JOB_FAILURE_LABELS, MISSING_USER_COMMAND_MESSAGE, TEXT_SCENARIOS, type JobFailureReason, type ScenarioPrompt, type TextScenario } from '#shared/productScenarios'
 import { SETTINGS_SECTIONS as sections, type SettingsSection as Section } from '~/utils/settingsSections'
 
 interface ProductJobSummary {
@@ -18,6 +18,7 @@ interface ProductJobSummary {
   status?: number
   outcome?: 'success' | 'error'
   scenario?: TextScenario
+  promptCode?: ScenarioPrompt
   category?: 'text' | 'audio' | 'call'
   trackCount?: number
   trackFallback?: boolean
@@ -25,7 +26,7 @@ interface ProductJobSummary {
   totalTokens?: number
   privacyMask?: boolean
   privacyCounts?: Record<string, number>
-  failureReason?: 'missingUserCommand'
+  failureReason?: JobFailureReason
 }
 
 const route = useRoute()
@@ -1416,7 +1417,7 @@ onMounted(async () => {
                               {{ job.model ?? '—' }}
                             </td>
                             <td class="p-2">
-                              {{ jobLabels[job.state] }}{{ job.failureReason === 'missingUserCommand' ? ' · нет текста команды' : job.outcome === 'error' ? ' · ошибка модели' : '' }}
+                              {{ jobLabels[job.state] }}{{ job.failureReason ? ' · ' + JOB_FAILURE_LABELS[job.failureReason] : job.outcome === 'error' ? ' · ошибка модели' : '' }}
                             </td>
                             <td class="p-2">
                               {{ job.totalTokens ?? '—' }}
@@ -1458,6 +1459,9 @@ onMounted(async () => {
                                 {{ MISSING_USER_COMMAND_MESSAGE }}
                               </p>
                               <dl class="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
+                                <div v-if="job.promptCode">
+                                  <dt>Код сценария</dt><dd>{{ job.promptCode }}</dd>
+                                </div>
                                 <div><dt>Попытки обработки</dt><dd>{{ job.modelAttempts }}</dd></div>
                                 <div><dt>Попытки доставки</dt><dd>{{ job.callbackAttempts }}</dd></div>
                                 <div><dt>Длительность</dt><dd>{{ job.finishedAt ? Math.max(0, (job.finishedAt - job.createdAt) / 1000).toFixed(1) + ' с' : '—' }}</dd></div>
