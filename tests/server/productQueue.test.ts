@@ -391,7 +391,7 @@ describe('durable product queue', () => {
       if (url.includes('deepseek.com')) {
         const payload = JSON.parse(String(init.body))
         sentPrompts.push(payload.messages.at(-1).content)
-        const result = sentPrompts.length === 1 ? blocks : blocks.slice(0, 6)
+        const result = sentPrompts.length === 1 ? blocks : blocks.slice(0, 6).map((block, index) => index === 0 ? { ...block, images_count: -1 } : block)
         return Response.json({ choices: [{ message: { content: JSON.stringify({ blocks: result }) }, finish_reason: 'stop' }] })
       }
       expect(url).toBe(errorCallback)
@@ -412,9 +412,42 @@ describe('durable product queue', () => {
     expect(job).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered', modelAttempts: 2 })
     expect(job?.siteStructureRejections).toEqual([
       { attempt: 1, violation: { kind: 'blockCount', actual: 11, min: 6, max: 10 } },
-      { attempt: 2, violation: { kind: 'navigation', block: 2 } }
+      { attempt: 2, violation: { kind: 'field', block: 1, field: 'images_count' } }
     ])
     expect(JSON.stringify(data.get(productJobsKey('one')))).not.toContain('Section 2')
+  })
+
+  it('normalizes the derived navigation list without another model call or changing the generated blocks', async () => {
+    const blocks = Array.from({ length: 6 }, (_, index) => ({
+      context: 'Site introduction', navigation_title: `Section ${index + 1}`, goal: 'Inform', outline: 'Images: 0',
+      content: index === 0 ? 'Logo and CTA; Section 4 then Section 2' : 'Pump',
+      style: 'Minimal', palette: 'Blue', images_count: 0
+    }))
+    let modelCalls = 0
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) {
+        modelCalls++
+        return Response.json({ choices: [{ message: { content: JSON.stringify({ blocks }) }, finish_reason: 'stop' }] })
+      }
+      expect(url).toBe(callback)
+      const delivered = JSON.parse(JSON.parse(String(init.body)).result)
+      expect(delivered.slice(1)).toEqual(blocks.slice(1))
+      expect(delivered[0]).toMatchObject({ ...blocks[0], content: expect.stringContaining('Logo and CTA; Section 4 then Section 2') })
+      expect(delivered[0].content).toContain('- Section 2\n- Section 3\n- Section 4\n- Section 5\n- Section 6')
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({
+      payload_provider: 'prompt', payload_raw: 'landing_ai_site_structure',
+      prompt: 'count = independently choose an integer from 6 to 10 depending on topic complexity. The menu items of the first block in `content` must match the `navigation_title` values of the following blocks in the same order.'
+    }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect(modelCalls).toBe(1)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({
+      outcome: 'success', state: 'delivered', modelAttempts: 1, siteNavigationNormalized: true,
+      siteStructureRejections: [{ attempt: 1, violation: { kind: 'navigation', block: 3 } }]
+    })
+    expect(JSON.stringify(data.get(productJobsKey('one')))).not.toContain('Logo and CTA')
   })
 
   it('recovers a site response once using only masked original messages and safe contract feedback', async () => {

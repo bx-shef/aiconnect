@@ -7,7 +7,7 @@ import { completeTextModel, redactProviderSecrets, SettingsError } from './produ
 import { resolveAudioModel, resolveTextModel } from './productSettings'
 import { Shield } from './privacy/shield'
 import { MISSING_USER_COMMAND_MESSAGE, SCENARIO_PROMPTS, scenarioPrompt, type JobFailureReason, type ScenarioPrompt, type SiteStructureRejection, type TextScenario } from '#shared/productScenarios'
-import { scenarioConstraints, SiteStructureError, siteStructureInstructions, validateScenarioResult } from './productScenarioResult'
+import { repairSiteNavigation, scenarioConstraints, SiteStructureError, siteStructureInstructions, validateScenarioResult } from './productScenarioResult'
 import { downloadAudio, downloadRecording, recognizeAudio, transcribeAudio, validateMediaUrl } from './productMedia'
 import { requireProductLicense } from './productLicense'
 import { recordProductTrace } from './productTrace'
@@ -58,6 +58,7 @@ interface Job {
   privacyCounts?: Record<string, number>
   failureReason?: JobFailureReason
   siteStructureRejections?: SiteStructureRejection[]
+  siteNavigationNormalized?: boolean
 }
 
 const MAX_ACTIVE = 32
@@ -200,7 +201,7 @@ export async function productJobSummary(kv: KeyValue, memberId: string) {
     modelAttempts: job.modelAttempts, callbackAttempts: job.callbackAttempts, status: job.status,
     outcome: job.outcome, scenario: job.scenario, category: job.category ?? 'text', trackCount: job.trackCount, trackFallback: job.trackFallback, finishedAt: job.finishedAt, totalTokens: job.totalTokens,
     privacyMask: job.privacyMask, privacyCounts: job.privacyCounts, failureReason: job.failureReason, promptCode: job.promptCode,
-    siteStructureRejections: job.siteStructureRejections
+    siteStructureRejections: job.siteStructureRejections, siteNavigationNormalized: job.siteNavigationNormalized
   }))
 }
 
@@ -263,6 +264,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
       let failureReason: JobFailureReason | undefined
       let correctionAttempted = false
       const siteStructureRejections: SiteStructureRejection[] = []
+      let siteNavigationNormalized = false
       try {
         await requireProductLicense(kv, memberId)
         if (input.missingUserCommand) {
@@ -336,7 +338,14 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
             try {
               return validateScenarioResult(input.promptCode, restored, input.constraints)
             } catch (error) {
-              if (error instanceof SiteStructureError) siteStructureRejections.push({ attempt, violation: error.violation })
+              if (error instanceof SiteStructureError) {
+                siteStructureRejections.push({ attempt, violation: error.violation })
+                if (error.violation.kind === 'navigation') {
+                  const corrected = repairSiteNavigation(restored, input.constraints)
+                  siteNavigationNormalized = true
+                  return corrected
+                }
+              }
               throw error
             }
           }
@@ -377,6 +386,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
         if (totalTokens !== undefined) item.totalTokens = totalTokens
         if (failureReason) item.failureReason = failureReason
         if (siteStructureRejections.length) item.siteStructureRejections = siteStructureRejections
+        if (siteNavigationNormalized) item.siteNavigationNormalized = true
         prepareCallback(item, callback)
       })
       return

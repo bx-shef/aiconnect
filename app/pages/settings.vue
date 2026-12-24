@@ -28,6 +28,7 @@ interface ProductJobSummary {
   privacyCounts?: Record<string, number>
   failureReason?: JobFailureReason
   siteStructureRejections?: SiteStructureRejection[]
+  siteNavigationNormalized?: boolean
 }
 
 const route = useRoute()
@@ -1470,6 +1471,9 @@ onMounted(async () => {
                                   Попытка {{ rejection.attempt }}. {{ siteStructureViolationLabel(rejection.violation) }}
                                 </li>
                               </ul>
+                              <p v-if="job.siteNavigationNormalized" class="mt-2 text-sm">
+                                Порядок меню восстановлен по заголовкам блоков перед доставкой.
+                              </p>
                               <dl class="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
                                 <div v-if="job.promptCode">
                                   <dt>Код сценария</dt><dd>{{ job.promptCode }}</dd>
