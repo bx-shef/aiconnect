@@ -1,4 +1,4 @@
-import { SCENARIO_PROMPTS, type ScenarioPrompt } from '#shared/productScenarios'
+import { SCENARIO_PROMPTS, SITE_BLOCK_TEXT_FIELDS, type ScenarioPrompt, type SiteStructureViolation } from '#shared/productScenarios'
 import { SettingsError } from './productProvider'
 
 type JsonObject = Record<string, unknown>
@@ -22,30 +22,49 @@ interface ResultConstraints {
 }
 
 export class SiteStructureError extends SettingsError {
-  constructor(readonly correction: string) {
+  constructor(readonly violation: SiteStructureViolation) {
     super(502, 'Invalid scenario result')
+  }
+
+  get correction(): string {
+    const issue = this.violation
+    switch (issue.kind) {
+      case 'root': return 'Return exactly one object with a nonempty blocks array and no other keys.'
+      case 'blockShape': return `Block ${issue.block} must be an object with exactly these keys: ${SITE_BLOCK_TEXT_FIELDS.join(', ')}, images_count.`
+      case 'field': return `In block ${issue.block}, return ${issue.field} as ${issue.field === 'images_count' ? 'a nonnegative integer' : 'a nonempty string'}.`
+      case 'blockCount': return `Choose a block count from ${issue.min} to ${issue.max} inclusive before writing the blocks. The previous result had ${issue.actual}. Return exactly the count you choose.`
+      case 'navigation': return `The navigation_title of block ${issue.block} was not found in order. In the first block’s content, include every subsequent navigation_title verbatim and in order.`
+    }
   }
 }
 
 function validateSiteStructure(value: JsonObject, constraints?: ResultConstraints): void {
-  const fields = ['context', 'navigation_title', 'goal', 'outline', 'content', 'style', 'palette']
-  if (Object.keys(value).length !== 1 || !Array.isArray(value.blocks) || !value.blocks.length
-    || !value.blocks.every(block => object(block) && Object.keys(block).length === fields.length + 1
-      && fields.every(field => nonempty(block[field]))
-      && typeof block.images_count === 'number' && Number.isSafeInteger(block.images_count) && block.images_count >= 0)) {
-    throw new SiteStructureError('Return exactly one object with a blocks array. Each block must have exactly context, navigation_title, goal, outline, content, style, palette (nonempty strings) and images_count (nonnegative integer).')
+  if (Object.keys(value).length !== 1 || !Array.isArray(value.blocks) || !value.blocks.length) {
+    throw new SiteStructureError({ kind: 'root' })
+  }
+  for (const [index, block] of value.blocks.entries()) {
+    const number = index + 1
+    if (!object(block)) throw new SiteStructureError({ kind: 'blockShape', block: number })
+    const field = SITE_BLOCK_TEXT_FIELDS.find(key => !nonempty(block[key]))
+    if (field) throw new SiteStructureError({ kind: 'field', block: number, field })
+    if (typeof block.images_count !== 'number' || !Number.isSafeInteger(block.images_count) || block.images_count < 0) {
+      throw new SiteStructureError({ kind: 'field', block: number, field: 'images_count' })
+    }
+    if (Object.keys(block).length !== SITE_BLOCK_TEXT_FIELDS.length + 1) {
+      throw new SiteStructureError({ kind: 'blockShape', block: number })
+    }
   }
   const bounds = constraints?.siteBlockRange
   if (bounds && (value.blocks.length < bounds[0] || value.blocks.length > bounds[1])) {
-    throw new SiteStructureError(`Choose a block count from ${bounds[0]} to ${bounds[1]} inclusive before writing the blocks. Return exactly that many blocks.`)
+    throw new SiteStructureError({ kind: 'blockCount', actual: value.blocks.length, min: bounds[0], max: bounds[1] })
   }
   if (constraints?.siteNavigationOrder) {
     const content = String(value.blocks[0].content)
     let cursor = 0
-    for (const block of value.blocks.slice(1)) {
+    for (const [offset, block] of value.blocks.slice(1).entries()) {
       const title = String(block.navigation_title)
       const index = content.indexOf(title, cursor)
-      if (index < 0) throw new SiteStructureError('The first block’s content must contain every subsequent navigation_title verbatim and in the original order. Check the menu against the entire blocks array.')
+      if (index < 0) throw new SiteStructureError({ kind: 'navigation', block: offset + 2 })
       cursor = index + title.length
     }
   }

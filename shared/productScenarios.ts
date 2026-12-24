@@ -23,6 +23,29 @@ export const JOB_FAILURE_LABELS = {
 
 export type JobFailureReason = keyof typeof JOB_FAILURE_LABELS
 
+export const SITE_BLOCK_TEXT_FIELDS = ['context', 'navigation_title', 'goal', 'outline', 'content', 'style', 'palette'] as const
+
+export type SiteStructureViolation =
+  | { kind: 'root' }
+  | { kind: 'blockShape' | 'navigation', block: number }
+  | { kind: 'field', block: number, field: typeof SITE_BLOCK_TEXT_FIELDS[number] | 'images_count' }
+  | { kind: 'blockCount', actual: number, min: number, max: number }
+
+export interface SiteStructureRejection {
+  attempt: number
+  violation: SiteStructureViolation
+}
+
+export function siteStructureViolationLabel(issue: SiteStructureViolation): string {
+  switch (issue.kind) {
+    case 'root': return 'Ожидается объект с непустым массивом blocks'
+    case 'blockShape': return `Неверный набор полей в блоке №${issue.block}`
+    case 'field': return `Некорректное или отсутствующее поле ${issue.field} в блоке №${issue.block}`
+    case 'navigation': return `В меню отсутствует заголовок блока №${issue.block} на ожидаемой позиции`
+    case 'blockCount': return `Получено блоков: ${issue.actual}. Допустимый диапазон: ${issue.min}–${issue.max}`
+  }
+}
+
 export const SCENARIO_PROMPTS = {
   summarize_transcript: { scenario: 'crmData', json: false },
   summarize_transcript_v2: { scenario: 'crmData', json: true },
