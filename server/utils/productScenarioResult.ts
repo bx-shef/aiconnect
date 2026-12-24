@@ -91,10 +91,12 @@ export function siteStructureInstructions(code: ScenarioPrompt | undefined, cons
 }
 
 /** Repair only the derived navigation list, after every other site structure check has passed. */
-export function repairSiteNavigation(answer: string, constraints?: ResultConstraints): string {
+export function repairSiteNavigation(answer: string, constraints?: ResultConstraints): string | undefined {
   const parsed = JSON.parse(answer) as { blocks: JsonObject[] }
   const [menu, ...blocks] = parsed.blocks
   const titles = blocks.map(block => String(block.navigation_title))
+  // A multiline or control-bearing title cannot be copied into a one-title-per-line list safely.
+  if (titles.some(title => /[\p{Cc}\u2028\u2029]/u.test(title))) return undefined
   const orderedMenu = titles.map(title => `- ${title}`).join('\n')
   // Keep model-authored content for logo, CTA etc. The derived list is authoritative for links.
   menu!.content = `Navigation menu links (use exactly these labels in this order):\n${orderedMenu}\n\nAdditional block content (use the menu list above for navigation links):\n${String(menu!.content)}`

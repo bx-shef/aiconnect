@@ -342,8 +342,10 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
                 siteStructureRejections.push({ attempt, violation: error.violation })
                 if (error.violation.kind === 'navigation') {
                   const corrected = repairSiteNavigation(restored, input.constraints)
-                  siteNavigationNormalized = true
-                  return corrected
+                  if (corrected !== undefined) {
+                    siteNavigationNormalized = true
+                    return corrected
+                  }
                 }
               }
               throw error
