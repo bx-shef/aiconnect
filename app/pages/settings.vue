@@ -5,7 +5,7 @@ import SettingsCard from '~/components/SettingsCard.vue'
 import SettingsRow from '~/components/SettingsRow.vue'
 import { PROVIDER_PRESETS, productModeEnabled, type ConnectionView, type ModelView, type ModelTest, type ProductSettingsView, type ProviderKind } from '#shared/productSettings'
 import { engineState, executeRegistrationPlan, parseEngineList, registerPlan, unregisterPlan, type EngineRecord, type SpyEngine } from '~/utils/spy'
-import { JOB_FAILURE_LABELS, MISSING_USER_COMMAND_MESSAGE, TEXT_SCENARIOS, type JobFailureReason, type ScenarioPrompt, type TextScenario } from '#shared/productScenarios'
+import { JOB_FAILURE_LABELS, MISSING_USER_COMMAND_MESSAGE, TEXT_SCENARIOS, siteStructureViolationLabel, type JobFailureReason, type ScenarioPrompt, type SiteStructureRejection, type TextScenario } from '#shared/productScenarios'
 import { SETTINGS_SECTIONS as sections, type SettingsSection as Section } from '~/utils/settingsSections'
 
 interface ProductJobSummary {
@@ -27,6 +27,7 @@ interface ProductJobSummary {
   privacyMask?: boolean
   privacyCounts?: Record<string, number>
   failureReason?: JobFailureReason
+  siteStructureRejections?: SiteStructureRejection[]
 }
 
 const route = useRoute()
@@ -1458,6 +1459,17 @@ onMounted(async () => {
                               >
                                 {{ MISSING_USER_COMMAND_MESSAGE }}
                               </p>
+                              <ul
+                                v-if="job.siteStructureRejections?.length"
+                                class="mt-3 list-disc pl-5 text-sm"
+                              >
+                                <li
+                                  v-for="rejection in job.siteStructureRejections"
+                                  :key="rejection.attempt"
+                                >
+                                  Попытка {{ rejection.attempt }}. {{ siteStructureViolationLabel(rejection.violation) }}
+                                </li>
+                              </ul>
                               <dl class="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
                                 <div v-if="job.promptCode">
                                   <dt>Код сценария</dt><dd>{{ job.promptCode }}</dd>

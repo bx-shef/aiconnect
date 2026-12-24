@@ -6,7 +6,7 @@ import { checkCallbackUrl } from './spy'
 import { completeTextModel, redactProviderSecrets, SettingsError } from './productProvider'
 import { resolveAudioModel, resolveTextModel } from './productSettings'
 import { Shield } from './privacy/shield'
-import { MISSING_USER_COMMAND_MESSAGE, SCENARIO_PROMPTS, scenarioPrompt, type JobFailureReason, type ScenarioPrompt, type TextScenario } from '#shared/productScenarios'
+import { MISSING_USER_COMMAND_MESSAGE, SCENARIO_PROMPTS, scenarioPrompt, type JobFailureReason, type ScenarioPrompt, type SiteStructureRejection, type TextScenario } from '#shared/productScenarios'
 import { scenarioConstraints, SiteStructureError, siteStructureInstructions, validateScenarioResult } from './productScenarioResult'
 import { downloadAudio, downloadRecording, recognizeAudio, transcribeAudio, validateMediaUrl } from './productMedia'
 import { requireProductLicense } from './productLicense'
@@ -57,6 +57,7 @@ interface Job {
   privacyMask?: boolean
   privacyCounts?: Record<string, number>
   failureReason?: JobFailureReason
+  siteStructureRejections?: SiteStructureRejection[]
 }
 
 const MAX_ACTIVE = 32
@@ -198,7 +199,8 @@ export async function productJobSummary(kv: KeyValue, memberId: string) {
     id: job.id, state: job.state, createdAt: job.createdAt, model: job.model,
     modelAttempts: job.modelAttempts, callbackAttempts: job.callbackAttempts, status: job.status,
     outcome: job.outcome, scenario: job.scenario, category: job.category ?? 'text', trackCount: job.trackCount, trackFallback: job.trackFallback, finishedAt: job.finishedAt, totalTokens: job.totalTokens,
-    privacyMask: job.privacyMask, privacyCounts: job.privacyCounts, failureReason: job.failureReason, promptCode: job.promptCode
+    privacyMask: job.privacyMask, privacyCounts: job.privacyCounts, failureReason: job.failureReason, promptCode: job.promptCode,
+    siteStructureRejections: job.siteStructureRejections
   }))
 }
 
@@ -260,6 +262,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
       let totalTokens: number | undefined
       let failureReason: JobFailureReason | undefined
       let correctionAttempted = false
+      const siteStructureRejections: SiteStructureRejection[] = []
       try {
         await requireProductLicense(kv, memberId)
         if (input.missingUserCommand) {
@@ -324,25 +327,31 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
             item.privacyCounts = shield?.stats()
           })) return
           callback = failure(input, true)
-          const complete = async (requestMessages: typeof messages) => {
+          const complete = async (requestMessages: typeof messages, attempt: number) => {
             const answer = await completeTextModel({
               kind: model.provider, model: model.model, key: model.key, baseUrl: model.baseUrl,
               messages: requestMessages, maxTokens: input.maxTokens, json: input.json
             }, send, (tokens) => { totalTokens = (totalTokens ?? 0) + tokens })
             const restored = redactProviderSecrets(shield ? shield.restore(answer) : answer, model.key, model.provider === 'custom' ? model.baseUrl : '', input.json)
-            return validateScenarioResult(input.promptCode, restored, input.constraints)
+            try {
+              return validateScenarioResult(input.promptCode, restored, input.constraints)
+            } catch (error) {
+              if (error instanceof SiteStructureError) siteStructureRejections.push({ attempt, violation: error.violation })
+              throw error
+            }
           }
           let result: string
           try {
-            result = await complete(messages)
+            result = await complete(messages, job.modelAttempts + 1)
           } catch (error) {
             // Reserve the provider and callback timeouts plus a small scheduling margin.
             if (!(error instanceof SiteStructureError) || job.expiresAt - Date.now() < 75_000) throw error
             correctionAttempted = true
             if (!await updateJob(kv, memberId, job.id, (item) => {
               item.modelAttempts++
+              item.siteStructureRejections = [...siteStructureRejections]
             })) return
-            result = await complete([...messages, { role: 'user', content: `Regenerate the complete JSON from the original instructions. Correct this validation failure: ${error.correction}` }])
+            result = await complete([...messages, { role: 'user', content: `Regenerate the complete JSON from the original instructions. Correct this validation failure: ${error.correction}` }], job.modelAttempts + 2)
           }
           callback = { url: input.callbackUrl, body: { result } }
         }
@@ -367,6 +376,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
       await updateJob(kv, memberId, job.id, (item) => {
         if (totalTokens !== undefined) item.totalTokens = totalTokens
         if (failureReason) item.failureReason = failureReason
+        if (siteStructureRejections.length) item.siteStructureRejections = siteStructureRejections
         prepareCallback(item, callback)
       })
       return

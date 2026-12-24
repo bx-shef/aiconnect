@@ -380,7 +380,7 @@ describe('durable product queue', () => {
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', scenario: 'sites', state: 'delivered' })
   })
 
-  it('sends an error callback when the site model exceeds the block range from the incoming prompt', async () => {
+  it('records distinct structural rejections from both site attempts', async () => {
     const blocks = Array.from({ length: 11 }, (_, index) => ({
       context: 'Introduction', navigation_title: `Section ${index + 1}`, goal: 'Inform', outline: 'Images: 0',
       content: 'Pump', style: 'Minimal', palette: 'Blue', images_count: 0
@@ -390,7 +390,8 @@ describe('durable product queue', () => {
       if (url.includes('deepseek.com')) {
         const payload = JSON.parse(String(init.body))
         sentPrompts.push(payload.messages.at(-1).content)
-        return Response.json({ choices: [{ message: { content: JSON.stringify({ blocks }) }, finish_reason: 'stop' }] })
+        const result = sentPrompts.length === 1 ? blocks : blocks.slice(0, 6)
+        return Response.json({ choices: [{ message: { content: JSON.stringify({ blocks: result }) }, finish_reason: 'stop' }] })
       }
       expect(url).toBe(errorCallback)
       expect(JSON.parse(String(init.body))).toMatchObject({ api_request_completed: true })
@@ -406,7 +407,13 @@ describe('durable product queue', () => {
     expect(sentPrompts[0]).toContain('Copy each following block’s navigation_title')
     expect(sentPrompts[1]).toContain('Choose a block count from 6 to 10 inclusive')
     expect(sentPrompts).toHaveLength(2)
-    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered', modelAttempts: 2 })
+    const [job] = await productJobSummary(kv, 'one')
+    expect(job).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered', modelAttempts: 2 })
+    expect(job?.siteStructureRejections).toEqual([
+      { attempt: 1, violation: { kind: 'blockCount', actual: 11, min: 6, max: 10 } },
+      { attempt: 2, violation: { kind: 'navigation', block: 2 } }
+    ])
+    expect(JSON.stringify(data.get(productJobsKey('one')))).not.toContain('Section 2')
   })
 
   it('recovers a site response once using only masked original messages and safe contract feedback', async () => {
@@ -426,14 +433,23 @@ describe('durable product queue', () => {
       delivered.push(String(init.body))
       return new Response(null, { status: 200 })
     }) as typeof fetch
-    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'landing_ai_site_structure' }))
+    await enqueueTextRequest(kv, 'one', request({
+      payload_provider: 'prompt', payload_raw: 'landing_ai_site_structure',
+      prompt: 'Тестовый телефон +375291234567. count = independently choose an integer from 375291234777 to 375291234778'
+    }))
     await processTextJob(kv, 'one', send)
     await processTextJob(kv, 'one', send, Date.now() + 1000)
     expect(prompts).toHaveLength(2)
     expect(prompts[1]).toContain('Correct this validation failure')
+    expect(prompts[1]).toContain('In block 1, return images_count as a nonnegative integer.')
+    expect(JSON.parse(prompts[1]!).messages.at(-1).content).not.toMatch(/375291234777|375291234778/)
     expect(prompts[1]).not.toMatch(/375291234567|375291234999|do not resend response/)
     expect(delivered).toEqual([JSON.stringify({ result: answer })])
-    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', scenario: 'sites', state: 'delivered', modelAttempts: 2, totalTokens: 180 })
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({
+      outcome: 'success', scenario: 'sites', state: 'delivered', modelAttempts: 2, totalTokens: 180,
+      siteStructureRejections: [{ attempt: 1, violation: { kind: 'field', block: 1, field: 'images_count' } }]
+    })
+    expect(JSON.stringify(data.get(productJobsKey('one')))).not.toContain('375291234999')
   })
 
   it('does not retry invalid site output near the portal deadline', async () => {
