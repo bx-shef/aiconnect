@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { scenarioConstraints, scenarioFieldTypes, validateScenarioResult } from '../../server/utils/productScenarioResult'
+import { scenarioConstraints, scenarioFieldTypes, siteStructureInstructions, validateScenarioResult } from '../../server/utils/productScenarioResult'
 
 describe('measured scenario result contracts', () => {
   it('checks flow recommendations and moderation decision consistency', () => {
@@ -56,6 +56,9 @@ describe('measured scenario result contracts', () => {
     expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...blocks[0], content: 'Section 3, Section 2, Section 4, Section 5, Section 6' }, ...blocks.slice(1)] }), constraints)).toThrow()
     expect(scenarioConstraints('landing_ai_site_structure', {}, 'Older closed template')).toEqual({ siteBlockRange: undefined, siteNavigationOrder: false })
     expect(scenarioConstraints('landing_ai_site_structure', {}, 'count = independently choose an integer from 375291234567 to 375291234568')?.siteBlockRange).toBeUndefined()
+    const stored = { siteBlockRange: [375291234567, 375291234568] as [number, number] }
+    expect(siteStructureInstructions('landing_ai_site_structure', stored)).toBe('')
+    expect(validateScenarioResult('landing_ai_site_structure', answer, stored)).toBe(answer)
   })
 
   it('rejects unknown CRM field names and non-array list values', () => {

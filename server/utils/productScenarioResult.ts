@@ -23,6 +23,14 @@ interface ResultConstraints {
   siteNavigationOrder?: boolean
 }
 
+function safeSiteBlockRange(range: ResultConstraints['siteBlockRange']): ResultConstraints['siteBlockRange'] {
+  if (!range) return undefined
+  const [min, max] = range
+  return Number.isSafeInteger(min) && Number.isSafeInteger(max) && min >= 1 && min <= max && max <= MAX_SITE_BLOCK_BOUND
+    ? range
+    : undefined
+}
+
 export class SiteStructureError extends SettingsError {
   constructor(readonly violation: SiteStructureViolation) {
     super(502, 'Invalid scenario result')
@@ -56,7 +64,7 @@ function validateSiteStructure(value: JsonObject, constraints?: ResultConstraint
       throw new SiteStructureError({ kind: 'blockShape', block: number })
     }
   }
-  const bounds = constraints?.siteBlockRange
+  const bounds = safeSiteBlockRange(constraints?.siteBlockRange)
   if (bounds && (value.blocks.length < bounds[0] || value.blocks.length > bounds[1])) {
     throw new SiteStructureError({ kind: 'blockCount', actual: value.blocks.length, min: bounds[0], max: bounds[1] })
   }
@@ -74,7 +82,7 @@ function validateSiteStructure(value: JsonObject, constraints?: ResultConstraint
 
 export function siteStructureInstructions(code: ScenarioPrompt | undefined, constraints?: ResultConstraints): string {
   if (code !== 'landing_ai_site_structure' || !constraints) return ''
-  const range = constraints.siteBlockRange
+  const range = safeSiteBlockRange(constraints.siteBlockRange)
   const checks = [
     range ? `Count the actual blocks before returning JSON. The blocks array must contain ${range[0]} to ${range[1]} entries inclusive.` : '',
     constraints.siteNavigationOrder ? 'Copy each following block’s navigation_title into the first block’s content, in the same order. Verify every title before returning JSON.' : ''
@@ -111,7 +119,7 @@ export function scenarioConstraints(code: ScenarioPrompt | undefined, markers: u
     const min = positiveId(range?.[1])
     const max = positiveId(range?.[2])
     return {
-      siteBlockRange: min !== undefined && max !== undefined && min <= max && max <= MAX_SITE_BLOCK_BOUND ? [min, max] : undefined,
+      siteBlockRange: min !== undefined && max !== undefined ? safeSiteBlockRange([min, max]) : undefined,
       siteNavigationOrder: prompt.includes('The menu items of the first block in `content` must match the `navigation_title` values of the following blocks in the same order.')
     }
   }
