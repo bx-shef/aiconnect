@@ -7,7 +7,7 @@ import { completeTextModel, redactProviderSecrets, SettingsError } from './produ
 import { resolveAudioModel, resolveTextModel } from './productSettings'
 import { Shield } from './privacy/shield'
 import { MISSING_USER_COMMAND_MESSAGE, SCENARIO_PROMPTS, scenarioPrompt, type JobFailureReason, type ScenarioPrompt, type SiteStructureRejection, type TextScenario } from '#shared/productScenarios'
-import { scenarioConstraints, SiteStructureError, siteStructureInstructions, validateScenarioResult } from './productScenarioResult'
+import { repairSiteNavigation, scenarioConstraints, SiteStructureError, siteStructureInstructions, validateScenarioResult } from './productScenarioResult'
 import { downloadAudio, downloadRecording, recognizeAudio, transcribeAudio, validateMediaUrl } from './productMedia'
 import { requireProductLicense } from './productLicense'
 import { recordProductTrace } from './productTrace'
@@ -58,11 +58,14 @@ interface Job {
   privacyCounts?: Record<string, number>
   failureReason?: JobFailureReason
   siteStructureRejections?: SiteStructureRejection[]
+  siteNavigationNormalized?: boolean
 }
 
 const MAX_ACTIVE = 32
 const MAX_RETAINED = 2048
 const MAX_PROMPT_BYTES = 128 * 1024
+// Cloud landing block requests measured around 145 KB because they include page context and markers.
+const MAX_SITE_HTML_REQUEST_BYTES = 256 * 1024
 const MAX_TTL = 86400
 const JOURNAL_RETENTION_MS = 7 * 86400_000
 const MAX_JOURNAL_ENTRIES = 200
@@ -97,7 +100,8 @@ function validCallback(raw: unknown, domain: string): string {
 }
 
 function readRequest(raw: string, domain: string, category: 'text' | 'audio' | 'call'): { input: RequestInput, ttl: number } {
-  if (Buffer.byteLength(raw) > MAX_PROMPT_BYTES) throw new SettingsError(413, 'Text request is too large')
+  const requestBytes = Buffer.byteLength(raw)
+  if (requestBytes > (category === 'text' ? MAX_SITE_HTML_REQUEST_BYTES : MAX_PROMPT_BYTES)) throw new SettingsError(413, 'Text request is too large')
   let body: Record<string, unknown>
   try {
     body = JSON.parse(raw)
@@ -105,6 +109,8 @@ function readRequest(raw: string, domain: string, category: 'text' | 'audio' | '
     throw new SettingsError(400, 'JSON object expected')
   }
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new SettingsError(400, 'JSON object expected')
+  const promptCode = scenarioPrompt(body.payload_raw, body.payload_provider)
+  if (requestBytes > MAX_PROMPT_BYTES && promptCode !== 'landing_ai_site_block_html') throw new SettingsError(413, 'Text request is too large')
   const ttl = Number(body.ttl)
   const duration = Number.isInteger(ttl) && ttl > 0 ? Math.min(ttl, MAX_TTL) : category === 'text' ? 300 : 14400
   if (category === 'audio' || category === 'call') {
@@ -135,7 +141,6 @@ function readRequest(raw: string, domain: string, category: 'text' | 'audio' | '
     throw new SettingsError(400, 'Unsupported response format')
   }
   const number = Number(body.max_tokens)
-  const promptCode = scenarioPrompt(body.payload_raw, body.payload_provider)
   const markers = body.payload_markers && typeof body.payload_markers === 'object' && !Array.isArray(body.payload_markers) ? body.payload_markers as Record<string, unknown> : undefined
   const missingUserCommand = body.payload_provider === 'prompt' && body.payload_raw === 'zero_prompt'
     && typeof body.payload_prompt_text === 'string'
@@ -200,7 +205,7 @@ export async function productJobSummary(kv: KeyValue, memberId: string) {
     modelAttempts: job.modelAttempts, callbackAttempts: job.callbackAttempts, status: job.status,
     outcome: job.outcome, scenario: job.scenario, category: job.category ?? 'text', trackCount: job.trackCount, trackFallback: job.trackFallback, finishedAt: job.finishedAt, totalTokens: job.totalTokens,
     privacyMask: job.privacyMask, privacyCounts: job.privacyCounts, failureReason: job.failureReason, promptCode: job.promptCode,
-    siteStructureRejections: job.siteStructureRejections
+    siteStructureRejections: job.siteStructureRejections, siteNavigationNormalized: job.siteNavigationNormalized
   }))
 }
 
@@ -263,6 +268,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
       let failureReason: JobFailureReason | undefined
       let correctionAttempted = false
       const siteStructureRejections: SiteStructureRejection[] = []
+      let siteNavigationNormalized = false
       try {
         await requireProductLicense(kv, memberId)
         if (input.missingUserCommand) {
@@ -336,7 +342,16 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
             try {
               return validateScenarioResult(input.promptCode, restored, input.constraints)
             } catch (error) {
-              if (error instanceof SiteStructureError) siteStructureRejections.push({ attempt, violation: error.violation })
+              if (error instanceof SiteStructureError) {
+                siteStructureRejections.push({ attempt, violation: error.violation })
+                if (error.violation.kind === 'navigation') {
+                  const corrected = repairSiteNavigation(restored, input.constraints)
+                  if (corrected !== undefined) {
+                    siteNavigationNormalized = true
+                    return corrected
+                  }
+                }
+              }
               throw error
             }
           }
@@ -377,6 +392,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
         if (totalTokens !== undefined) item.totalTokens = totalTokens
         if (failureReason) item.failureReason = failureReason
         if (siteStructureRejections.length) item.siteStructureRejections = siteStructureRejections
+        if (siteNavigationNormalized) item.siteNavigationNormalized = true
         prepareCallback(item, callback)
       })
       return

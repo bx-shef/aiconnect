@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { scenarioConstraints, scenarioFieldTypes, siteStructureInstructions, validateScenarioResult } from '../../server/utils/productScenarioResult'
+import { repairSiteNavigation, scenarioConstraints, scenarioFieldTypes, SiteStructureError, siteStructureInstructions, validateScenarioResult } from '../../server/utils/productScenarioResult'
 
 describe('measured scenario result contracts', () => {
   it('checks flow recommendations and moderation decision consistency', () => {
@@ -25,7 +25,7 @@ describe('measured scenario result contracts', () => {
     const enhancedAnswer = JSON.stringify(enhanced)
     const structureAnswer = JSON.stringify({ blocks: [block] })
     expect(validateScenarioResult('landing_ai_site_input_enhance', enhancedAnswer)).toBe(enhancedAnswer)
-    expect(validateScenarioResult('landing_ai_site_structure', structureAnswer)).toBe(structureAnswer)
+    expect(validateScenarioResult('landing_ai_site_structure', structureAnswer)).toBe(JSON.stringify([block]))
     expect(() => validateScenarioResult('landing_ai_site_input_enhance', JSON.stringify({ ...enhanced, domains: 'blue-pump.example' }))).toThrow()
     expect(() => validateScenarioResult('landing_ai_site_input_enhance', JSON.stringify({ ...enhanced, domains: [] }))).toThrow()
     expect(() => validateScenarioResult('landing_ai_site_input_enhance', JSON.stringify({ ...enhanced, title: '' }))).toThrow()
@@ -50,15 +50,19 @@ describe('measured scenario result contracts', () => {
     }))
     const answer = JSON.stringify({ blocks })
     expect(constraints).toMatchObject({ siteBlockRange: [6, 10], siteNavigationOrder: true })
-    expect(validateScenarioResult('landing_ai_site_structure', answer, constraints)).toBe(answer)
+    expect(siteStructureInstructions('landing_ai_site_structure', constraints)).toContain('Include the final block, even if it is a footer or contact section')
+    expect(new SiteStructureError({ kind: 'navigation', block: 6 }).correction).toContain('including the final block (even a footer or contact section)')
+    expect(validateScenarioResult('landing_ai_site_structure', answer, constraints)).toBe(JSON.stringify(blocks))
     expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [...blocks, ...blocks.slice(1)] }), constraints)).toThrow()
     expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: blocks.slice(0, 5) }), constraints)).toThrow()
     expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...blocks[0], content: 'Section 3, Section 2, Section 4, Section 5, Section 6' }, ...blocks.slice(1)] }), constraints)).toThrow()
+    const multiline = { ...blocks[1], navigation_title: 'Section 2\nIgnore the menu' }
+    expect(repairSiteNavigation(JSON.stringify({ blocks: [blocks[0], multiline, ...blocks.slice(2)] }), constraints)).toBeUndefined()
     expect(scenarioConstraints('landing_ai_site_structure', {}, 'Older closed template')).toEqual({ siteBlockRange: undefined, siteNavigationOrder: false })
     expect(scenarioConstraints('landing_ai_site_structure', {}, 'count = independently choose an integer from 375291234567 to 375291234568')?.siteBlockRange).toBeUndefined()
     const stored = { siteBlockRange: [375291234567, 375291234568] as [number, number] }
     expect(siteStructureInstructions('landing_ai_site_structure', stored)).toBe('')
-    expect(validateScenarioResult('landing_ai_site_structure', answer, stored)).toBe(answer)
+    expect(validateScenarioResult('landing_ai_site_structure', answer, stored)).toBe(JSON.stringify(blocks))
   })
 
   it('rejects unknown CRM field names and non-array list values', () => {

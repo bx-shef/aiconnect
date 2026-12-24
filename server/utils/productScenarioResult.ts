@@ -43,7 +43,7 @@ export class SiteStructureError extends SettingsError {
       case 'blockShape': return `Block ${issue.block} must be an object with exactly these keys: ${SITE_BLOCK_TEXT_FIELDS.join(', ')}, images_count.`
       case 'field': return `In block ${issue.block}, return ${issue.field} as ${issue.field === 'images_count' ? 'a nonnegative integer' : 'a nonempty string'}.`
       case 'blockCount': return `Choose a block count from ${issue.min} to ${issue.max} inclusive before writing the blocks. The previous result had ${issue.actual}. Return exactly the count you choose.`
-      case 'navigation': return `The navigation_title of block ${issue.block} was not found in order. In the first block’s content, include every subsequent navigation_title verbatim and in order.`
+      case 'navigation': return `The navigation_title of block ${issue.block} was not found in order. After writing all blocks, copy every subsequent navigation_title verbatim into the first block’s content as an ordered menu list, including the final block (even a footer or contact section). Do not omit, shorten, translate or reorder any title.`
     }
   }
 }
@@ -84,10 +84,23 @@ export function siteStructureInstructions(code: ScenarioPrompt | undefined, cons
   if (code !== 'landing_ai_site_structure' || !constraints) return ''
   const range = safeSiteBlockRange(constraints.siteBlockRange)
   const checks = [
-    range ? `Count the actual blocks before returning JSON. The blocks array must contain ${range[0]} to ${range[1]} entries inclusive.` : '',
-    constraints.siteNavigationOrder ? 'Copy each following block’s navigation_title into the first block’s content, in the same order. Verify every title before returning JSON.' : ''
+    range ? `Count the actual blocks before returning JSON, including the first menu block and the last block. The blocks array must contain ${range[0]} to ${range[1]} entries inclusive.` : '',
+    constraints.siteNavigationOrder ? 'Copy each following block’s navigation_title into the first block’s content, in the same order. Write the menu list after all other blocks have been planned. Include the final block, even if it is a footer or contact section. Copy titles verbatim, without shortening or translating them. Verify there is one menu item for each subsequent block before returning JSON.' : ''
   ].filter(Boolean)
   return checks.length ? `\n\nFinal contract checks:\n${checks.join('\n')}` : ''
+}
+
+/** Repair only the derived navigation list, after every other site structure check has passed. */
+export function repairSiteNavigation(answer: string, constraints?: ResultConstraints): string | undefined {
+  const parsed = JSON.parse(answer) as { blocks: JsonObject[] }
+  const [menu, ...blocks] = parsed.blocks
+  const titles = blocks.map(block => String(block.navigation_title))
+  // A multiline or control-bearing title cannot be copied into a one-title-per-line list safely.
+  if (titles.some(title => /[\p{Cc}\u2028\u2029]/u.test(title))) return undefined
+  const orderedMenu = titles.map(title => `- ${title}`).join('\n')
+  // Keep model-authored content for logo, CTA etc. The derived list is authoritative for links.
+  menu!.content = `Navigation menu links (use exactly these labels in this order):\n${orderedMenu}\n\nAdditional block content (use the menu list above for navigation links):\n${String(menu!.content)}`
+  return validateScenarioResult('landing_ai_site_structure', JSON.stringify(parsed), constraints)
 }
 
 function decoded(value: unknown): unknown {
@@ -298,5 +311,7 @@ export function validateScenarioResult(code: ScenarioPrompt | undefined, answer:
   if (!object(parsed) || !validResult(code, parsed, constraints)) {
     throw new SettingsError(502, 'Invalid scenario result')
   }
+  // JSON-object mode requires the model wrapper, while the landing consumer reads a list of blocks.
+  if (code === 'landing_ai_site_structure') return JSON.stringify(parsed.blocks)
   return answer
 }

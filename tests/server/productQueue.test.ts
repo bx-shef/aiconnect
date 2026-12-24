@@ -41,6 +41,18 @@ describe('durable product queue', () => {
     await expect(enqueueTextRequest(kv, 'one', request({ callbackUrl: 'https://other.bitrix24.ru/callback' }))).rejects.toMatchObject({ status: 400 })
   })
 
+  it('accepts measured large HTML block requests while retaining byte limits for other scenarios', async () => {
+    const oversized = 'я'.repeat(72_500)
+    const html = { payload_provider: 'prompt', payload_raw: 'landing_ai_site_block_html', response_format: 'html' }
+    await expect(enqueueTextRequest(kv, 'one', request({ prompt: oversized }))).rejects.toMatchObject({ status: 413 })
+    await expect(enqueueTextRequest(kv, 'one', request({ ...html, payload_provider: 'other', prompt: oversized }))).rejects.toMatchObject({ status: 413 })
+    await expect(enqueueTextRequest(kv, 'one', request({ ...html, prompt: 'x'.repeat(256 * 1024) }))).rejects.toMatchObject({ status: 413 })
+    await expect(enqueueProductRequest(kv, 'one', request({ ...html, prompt: oversized }), 'audio')).rejects.toMatchObject({ status: 413 })
+    await expect(enqueueTextRequest(kv, 'one', request({ ...html, prompt: oversized }))).resolves.toEqual(expect.any(String))
+    expect(await productJobSummary(kv, 'one')).toMatchObject([{ state: 'queued', promptCode: 'landing_ai_site_block_html', scenario: 'sites' }])
+    expect(JSON.stringify(data.get(productJobsKey('one')))).not.toContain(oversized)
+  })
+
   it('masks PII and retries a callback without calling the model again', async () => {
     const calls: string[] = []
     let callbacks = 0
@@ -361,17 +373,18 @@ describe('durable product queue', () => {
     const settings = await getProductSettings(kv, 'one')
     const configured = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'Sites', model: 'deepseek-v4-pro', connectionId: settings.connections[0]!.id })
     await changeProductSettings(kv, 'one', { action: 'setScenarioModel', scenario: 'sites', id: configured.models[1]!.id })
-    const answer = JSON.stringify({ blocks: [{
+    const blocks = [{
       context: 'Introduction', navigation_title: 'Home', goal: 'Inform', outline: 'Images: 0', content: 'Pump',
       style: 'Minimal', palette: 'Blue', images_count: 0
-    }] })
+    }]
+    const answer = JSON.stringify({ blocks })
     const send = (async (url: string, init: RequestInit) => {
       if (url.includes('deepseek.com')) {
         expect(JSON.parse(String(init.body))).toMatchObject({ model: 'deepseek-v4-pro', response_format: { type: 'json_object' } })
         return Response.json({ choices: [{ message: { content: answer }, finish_reason: 'stop' }] })
       }
       expect(url).toBe(callback)
-      expect(JSON.parse(String(init.body))).toEqual({ result: answer })
+      expect(JSON.parse(String(init.body))).toEqual({ result: JSON.stringify(blocks) })
       return new Response(null, { status: 200 })
     }) as typeof fetch
     await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'landing_ai_site_structure', response_format: 'html' }))
@@ -390,7 +403,7 @@ describe('durable product queue', () => {
       if (url.includes('deepseek.com')) {
         const payload = JSON.parse(String(init.body))
         sentPrompts.push(payload.messages.at(-1).content)
-        const result = sentPrompts.length === 1 ? blocks : blocks.slice(0, 6)
+        const result = sentPrompts.length === 1 ? blocks : blocks.slice(0, 6).map((block, index) => index === 0 ? { ...block, images_count: -1 } : block)
         return Response.json({ choices: [{ message: { content: JSON.stringify({ blocks: result }) }, finish_reason: 'stop' }] })
       }
       expect(url).toBe(errorCallback)
@@ -411,9 +424,42 @@ describe('durable product queue', () => {
     expect(job).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered', modelAttempts: 2 })
     expect(job?.siteStructureRejections).toEqual([
       { attempt: 1, violation: { kind: 'blockCount', actual: 11, min: 6, max: 10 } },
-      { attempt: 2, violation: { kind: 'navigation', block: 2 } }
+      { attempt: 2, violation: { kind: 'field', block: 1, field: 'images_count' } }
     ])
     expect(JSON.stringify(data.get(productJobsKey('one')))).not.toContain('Section 2')
+  })
+
+  it('normalizes the derived navigation list without another model call or changing the generated blocks', async () => {
+    const blocks = Array.from({ length: 6 }, (_, index) => ({
+      context: 'Site introduction', navigation_title: `Section ${index + 1}`, goal: 'Inform', outline: 'Images: 0',
+      content: index === 0 ? 'Logo and CTA; Section 4 then Section 2' : 'Pump',
+      style: 'Minimal', palette: 'Blue', images_count: 0
+    }))
+    let modelCalls = 0
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) {
+        modelCalls++
+        return Response.json({ choices: [{ message: { content: JSON.stringify({ blocks }) }, finish_reason: 'stop' }] })
+      }
+      expect(url).toBe(callback)
+      const delivered = JSON.parse(JSON.parse(String(init.body)).result)
+      expect(delivered.slice(1)).toEqual(blocks.slice(1))
+      expect(delivered[0]).toMatchObject({ ...blocks[0], content: expect.stringContaining('Logo and CTA; Section 4 then Section 2') })
+      expect(delivered[0].content).toContain('- Section 2\n- Section 3\n- Section 4\n- Section 5\n- Section 6')
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({
+      payload_provider: 'prompt', payload_raw: 'landing_ai_site_structure',
+      prompt: 'count = independently choose an integer from 6 to 10 depending on topic complexity. The menu items of the first block in `content` must match the `navigation_title` values of the following blocks in the same order.'
+    }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect(modelCalls).toBe(1)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({
+      outcome: 'success', state: 'delivered', modelAttempts: 1, siteNavigationNormalized: true,
+      siteStructureRejections: [{ attempt: 1, violation: { kind: 'navigation', block: 3 } }]
+    })
+    expect(JSON.stringify(data.get(productJobsKey('one')))).not.toContain('Logo and CTA')
   })
 
   it('recovers a site response once using only masked original messages and safe contract feedback', async () => {
@@ -444,7 +490,7 @@ describe('durable product queue', () => {
     expect(prompts[1]).toContain('In block 1, return images_count as a nonnegative integer.')
     expect(JSON.parse(prompts[1]!).messages.at(-1).content).not.toMatch(/375291234777|375291234778/)
     expect(prompts[1]).not.toMatch(/375291234567|375291234999|do not resend response/)
-    expect(delivered).toEqual([JSON.stringify({ result: answer })])
+    expect(delivered).toEqual([JSON.stringify({ result: JSON.stringify([block]) })])
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({
       outcome: 'success', scenario: 'sites', state: 'delivered', modelAttempts: 2, totalTokens: 180,
       siteStructureRejections: [{ attempt: 1, violation: { kind: 'field', block: 1, field: 'images_count' } }]
