@@ -64,6 +64,8 @@ interface Job {
 const MAX_ACTIVE = 32
 const MAX_RETAINED = 2048
 const MAX_PROMPT_BYTES = 128 * 1024
+// Cloud landing block requests measured around 145 KB because they include page context and markers.
+const MAX_SITE_HTML_REQUEST_BYTES = 256 * 1024
 const MAX_TTL = 86400
 const JOURNAL_RETENTION_MS = 7 * 86400_000
 const MAX_JOURNAL_ENTRIES = 200
@@ -98,7 +100,8 @@ function validCallback(raw: unknown, domain: string): string {
 }
 
 function readRequest(raw: string, domain: string, category: 'text' | 'audio' | 'call'): { input: RequestInput, ttl: number } {
-  if (Buffer.byteLength(raw) > MAX_PROMPT_BYTES) throw new SettingsError(413, 'Text request is too large')
+  const requestBytes = Buffer.byteLength(raw)
+  if (requestBytes > (category === 'text' ? MAX_SITE_HTML_REQUEST_BYTES : MAX_PROMPT_BYTES)) throw new SettingsError(413, 'Text request is too large')
   let body: Record<string, unknown>
   try {
     body = JSON.parse(raw)
@@ -106,6 +109,8 @@ function readRequest(raw: string, domain: string, category: 'text' | 'audio' | '
     throw new SettingsError(400, 'JSON object expected')
   }
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new SettingsError(400, 'JSON object expected')
+  const promptCode = scenarioPrompt(body.payload_raw, body.payload_provider)
+  if (requestBytes > MAX_PROMPT_BYTES && promptCode !== 'landing_ai_site_block_html') throw new SettingsError(413, 'Text request is too large')
   const ttl = Number(body.ttl)
   const duration = Number.isInteger(ttl) && ttl > 0 ? Math.min(ttl, MAX_TTL) : category === 'text' ? 300 : 14400
   if (category === 'audio' || category === 'call') {
@@ -136,7 +141,6 @@ function readRequest(raw: string, domain: string, category: 'text' | 'audio' | '
     throw new SettingsError(400, 'Unsupported response format')
   }
   const number = Number(body.max_tokens)
-  const promptCode = scenarioPrompt(body.payload_raw, body.payload_provider)
   const markers = body.payload_markers && typeof body.payload_markers === 'object' && !Array.isArray(body.payload_markers) ? body.payload_markers as Record<string, unknown> : undefined
   const missingUserCommand = body.payload_provider === 'prompt' && body.payload_raw === 'zero_prompt'
     && typeof body.payload_prompt_text === 'string'

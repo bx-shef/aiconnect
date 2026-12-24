@@ -41,6 +41,18 @@ describe('durable product queue', () => {
     await expect(enqueueTextRequest(kv, 'one', request({ callbackUrl: 'https://other.bitrix24.ru/callback' }))).rejects.toMatchObject({ status: 400 })
   })
 
+  it('accepts measured large HTML block requests while retaining byte limits for other scenarios', async () => {
+    const oversized = 'я'.repeat(72_500)
+    const html = { payload_provider: 'prompt', payload_raw: 'landing_ai_site_block_html', response_format: 'html' }
+    await expect(enqueueTextRequest(kv, 'one', request({ prompt: oversized }))).rejects.toMatchObject({ status: 413 })
+    await expect(enqueueTextRequest(kv, 'one', request({ ...html, payload_provider: 'other', prompt: oversized }))).rejects.toMatchObject({ status: 413 })
+    await expect(enqueueTextRequest(kv, 'one', request({ ...html, prompt: 'x'.repeat(256 * 1024) }))).rejects.toMatchObject({ status: 413 })
+    await expect(enqueueProductRequest(kv, 'one', request({ ...html, prompt: oversized }), 'audio')).rejects.toMatchObject({ status: 413 })
+    await expect(enqueueTextRequest(kv, 'one', request({ ...html, prompt: oversized }))).resolves.toEqual(expect.any(String))
+    expect(await productJobSummary(kv, 'one')).toMatchObject([{ state: 'queued', promptCode: 'landing_ai_site_block_html', scenario: 'sites' }])
+    expect(JSON.stringify(data.get(productJobsKey('one')))).not.toContain(oversized)
+  })
+
   it('masks PII and retries a callback without calling the model again', async () => {
     const calls: string[] = []
     let callbacks = 0
