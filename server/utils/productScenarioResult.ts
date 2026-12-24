@@ -298,5 +298,7 @@ export function validateScenarioResult(code: ScenarioPrompt | undefined, answer:
   if (!object(parsed) || !validResult(code, parsed, constraints)) {
     throw new SettingsError(502, 'Invalid scenario result')
   }
+  // JSON-object mode requires the model wrapper, while the landing consumer reads a list of blocks.
+  if (code === 'landing_ai_site_structure') return JSON.stringify(parsed.blocks)
   return answer
 }

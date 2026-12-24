@@ -361,17 +361,18 @@ describe('durable product queue', () => {
     const settings = await getProductSettings(kv, 'one')
     const configured = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'Sites', model: 'deepseek-v4-pro', connectionId: settings.connections[0]!.id })
     await changeProductSettings(kv, 'one', { action: 'setScenarioModel', scenario: 'sites', id: configured.models[1]!.id })
-    const answer = JSON.stringify({ blocks: [{
+    const blocks = [{
       context: 'Introduction', navigation_title: 'Home', goal: 'Inform', outline: 'Images: 0', content: 'Pump',
       style: 'Minimal', palette: 'Blue', images_count: 0
-    }] })
+    }]
+    const answer = JSON.stringify({ blocks })
     const send = (async (url: string, init: RequestInit) => {
       if (url.includes('deepseek.com')) {
         expect(JSON.parse(String(init.body))).toMatchObject({ model: 'deepseek-v4-pro', response_format: { type: 'json_object' } })
         return Response.json({ choices: [{ message: { content: answer }, finish_reason: 'stop' }] })
       }
       expect(url).toBe(callback)
-      expect(JSON.parse(String(init.body))).toEqual({ result: answer })
+      expect(JSON.parse(String(init.body))).toEqual({ result: JSON.stringify(blocks) })
       return new Response(null, { status: 200 })
     }) as typeof fetch
     await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'landing_ai_site_structure', response_format: 'html' }))
@@ -444,7 +445,7 @@ describe('durable product queue', () => {
     expect(prompts[1]).toContain('In block 1, return images_count as a nonnegative integer.')
     expect(JSON.parse(prompts[1]!).messages.at(-1).content).not.toMatch(/375291234777|375291234778/)
     expect(prompts[1]).not.toMatch(/375291234567|375291234999|do not resend response/)
-    expect(delivered).toEqual([JSON.stringify({ result: answer })])
+    expect(delivered).toEqual([JSON.stringify({ result: JSON.stringify([block]) })])
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({
       outcome: 'success', scenario: 'sites', state: 'delivered', modelAttempts: 2, totalTokens: 180,
       siteStructureRejections: [{ attempt: 1, violation: { kind: 'field', block: 1, field: 'images_count' } }]

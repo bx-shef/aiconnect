@@ -25,7 +25,7 @@ describe('measured scenario result contracts', () => {
     const enhancedAnswer = JSON.stringify(enhanced)
     const structureAnswer = JSON.stringify({ blocks: [block] })
     expect(validateScenarioResult('landing_ai_site_input_enhance', enhancedAnswer)).toBe(enhancedAnswer)
-    expect(validateScenarioResult('landing_ai_site_structure', structureAnswer)).toBe(structureAnswer)
+    expect(validateScenarioResult('landing_ai_site_structure', structureAnswer)).toBe(JSON.stringify([block]))
     expect(() => validateScenarioResult('landing_ai_site_input_enhance', JSON.stringify({ ...enhanced, domains: 'blue-pump.example' }))).toThrow()
     expect(() => validateScenarioResult('landing_ai_site_input_enhance', JSON.stringify({ ...enhanced, domains: [] }))).toThrow()
     expect(() => validateScenarioResult('landing_ai_site_input_enhance', JSON.stringify({ ...enhanced, title: '' }))).toThrow()
@@ -50,7 +50,7 @@ describe('measured scenario result contracts', () => {
     }))
     const answer = JSON.stringify({ blocks })
     expect(constraints).toMatchObject({ siteBlockRange: [6, 10], siteNavigationOrder: true })
-    expect(validateScenarioResult('landing_ai_site_structure', answer, constraints)).toBe(answer)
+    expect(validateScenarioResult('landing_ai_site_structure', answer, constraints)).toBe(JSON.stringify(blocks))
     expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [...blocks, ...blocks.slice(1)] }), constraints)).toThrow()
     expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: blocks.slice(0, 5) }), constraints)).toThrow()
     expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...blocks[0], content: 'Section 3, Section 2, Section 4, Section 5, Section 6' }, ...blocks.slice(1)] }), constraints)).toThrow()
@@ -58,7 +58,7 @@ describe('measured scenario result contracts', () => {
     expect(scenarioConstraints('landing_ai_site_structure', {}, 'count = independently choose an integer from 375291234567 to 375291234568')?.siteBlockRange).toBeUndefined()
     const stored = { siteBlockRange: [375291234567, 375291234568] as [number, number] }
     expect(siteStructureInstructions('landing_ai_site_structure', stored)).toBe('')
-    expect(validateScenarioResult('landing_ai_site_structure', answer, stored)).toBe(answer)
+    expect(validateScenarioResult('landing_ai_site_structure', answer, stored)).toBe(JSON.stringify(blocks))
   })
 
   it('rejects unknown CRM field names and non-array list values', () => {
