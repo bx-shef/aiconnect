@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { scenarioConstraints, scenarioFieldTypes, siteStructureInstructions, validateScenarioResult } from '../../server/utils/productScenarioResult'
+import { scenarioConstraints, scenarioFieldTypes, SiteStructureError, siteStructureInstructions, validateScenarioResult } from '../../server/utils/productScenarioResult'
 
 describe('measured scenario result contracts', () => {
   it('checks flow recommendations and moderation decision consistency', () => {
@@ -50,6 +50,8 @@ describe('measured scenario result contracts', () => {
     }))
     const answer = JSON.stringify({ blocks })
     expect(constraints).toMatchObject({ siteBlockRange: [6, 10], siteNavigationOrder: true })
+    expect(siteStructureInstructions('landing_ai_site_structure', constraints)).toContain('Include the final block, even if it is a footer or contact section')
+    expect(new SiteStructureError({ kind: 'navigation', block: 6 }).correction).toContain('including the final block (even a footer or contact section)')
     expect(validateScenarioResult('landing_ai_site_structure', answer, constraints)).toBe(JSON.stringify(blocks))
     expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [...blocks, ...blocks.slice(1)] }), constraints)).toThrow()
     expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: blocks.slice(0, 5) }), constraints)).toThrow()

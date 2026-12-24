@@ -43,7 +43,7 @@ export class SiteStructureError extends SettingsError {
       case 'blockShape': return `Block ${issue.block} must be an object with exactly these keys: ${SITE_BLOCK_TEXT_FIELDS.join(', ')}, images_count.`
       case 'field': return `In block ${issue.block}, return ${issue.field} as ${issue.field === 'images_count' ? 'a nonnegative integer' : 'a nonempty string'}.`
       case 'blockCount': return `Choose a block count from ${issue.min} to ${issue.max} inclusive before writing the blocks. The previous result had ${issue.actual}. Return exactly the count you choose.`
-      case 'navigation': return `The navigation_title of block ${issue.block} was not found in order. In the first block’s content, include every subsequent navigation_title verbatim and in order.`
+      case 'navigation': return `The navigation_title of block ${issue.block} was not found in order. After writing all blocks, copy every subsequent navigation_title verbatim into the first block’s content as an ordered menu list, including the final block (even a footer or contact section). Do not omit, shorten, translate or reorder any title.`
     }
   }
 }
@@ -84,8 +84,8 @@ export function siteStructureInstructions(code: ScenarioPrompt | undefined, cons
   if (code !== 'landing_ai_site_structure' || !constraints) return ''
   const range = safeSiteBlockRange(constraints.siteBlockRange)
   const checks = [
-    range ? `Count the actual blocks before returning JSON. The blocks array must contain ${range[0]} to ${range[1]} entries inclusive.` : '',
-    constraints.siteNavigationOrder ? 'Copy each following block’s navigation_title into the first block’s content, in the same order. Verify every title before returning JSON.' : ''
+    range ? `Count the actual blocks before returning JSON, including the first menu block and the last block. The blocks array must contain ${range[0]} to ${range[1]} entries inclusive.` : '',
+    constraints.siteNavigationOrder ? 'Copy each following block’s navigation_title into the first block’s content, in the same order. Write the menu list after all other blocks have been planned. Include the final block, even if it is a footer or contact section. Copy titles verbatim, without shortening or translating them. Verify there is one menu item for each subsequent block before returning JSON.' : ''
   ].filter(Boolean)
   return checks.length ? `\n\nFinal contract checks:\n${checks.join('\n')}` : ''
 }
