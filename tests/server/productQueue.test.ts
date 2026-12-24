@@ -394,7 +394,7 @@ describe('durable product queue', () => {
   })
 
   it.each([
-    ['landing_ai_change_site_select_blocks', '{"actions":[]}', true],
+    ['landing_ai_change_site_select_blocks', '{"actions":[{"actionType":"update_block","blockId":42,"placementMode":"","placementBlockId":0,"instruction":"Update heading","editMode":"targeted_edit"}],"globalConstraints":"","imageStyleBrief":"","designBrief":"","editIntent":"content_edit"}', true],
     ['landing_ai_change_site_block_html', '<section>Updated heading</section>', false]
   ] as const)('routes site editing prompt %s through the assigned site model', async (code, answer, json) => {
     const settings = await getProductSettings(kv, 'one')
