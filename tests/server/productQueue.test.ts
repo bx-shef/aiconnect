@@ -393,6 +393,30 @@ describe('durable product queue', () => {
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', scenario: 'sites', state: 'delivered' })
   })
 
+  it.each([
+    ['landing_ai_change_site_select_blocks', '{"actions":[]}', true],
+    ['landing_ai_change_site_block_html', '<section>Updated heading</section>', false]
+  ] as const)('routes site editing prompt %s through the assigned site model', async (code, answer, json) => {
+    const settings = await getProductSettings(kv, 'one')
+    const configured = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'Sites', model: 'deepseek-v4-pro', connectionId: settings.connections[0]!.id })
+    await changeProductSettings(kv, 'one', { action: 'setScenarioModel', scenario: 'sites', id: configured.models[1]!.id })
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) {
+        const payload = JSON.parse(String(init.body))
+        expect(payload.model).toBe('deepseek-v4-pro')
+        expect(payload.response_format?.type === 'json_object').toBe(json)
+        return Response.json({ choices: [{ message: { content: answer }, finish_reason: 'stop' }] })
+      }
+      expect(url).toBe(callback)
+      expect(JSON.parse(String(init.body))).toEqual({ result: answer })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: code, response_format: 'html' }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', scenario: 'sites', state: 'delivered', promptCode: code })
+  })
+
   it('records distinct structural rejections from both site attempts', async () => {
     const blocks = Array.from({ length: 11 }, (_, index) => ({
       context: 'Introduction', navigation_title: `Section ${index + 1}`, goal: 'Inform', outline: 'Images: 0',
