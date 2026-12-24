@@ -433,12 +433,16 @@ describe('durable product queue', () => {
       delivered.push(String(init.body))
       return new Response(null, { status: 200 })
     }) as typeof fetch
-    await enqueueTextRequest(kv, 'one', request({ payload_provider: 'prompt', payload_raw: 'landing_ai_site_structure' }))
+    await enqueueTextRequest(kv, 'one', request({
+      payload_provider: 'prompt', payload_raw: 'landing_ai_site_structure',
+      prompt: 'Тестовый телефон +375291234567. count = independently choose an integer from 375291234777 to 375291234778'
+    }))
     await processTextJob(kv, 'one', send)
     await processTextJob(kv, 'one', send, Date.now() + 1000)
     expect(prompts).toHaveLength(2)
     expect(prompts[1]).toContain('Correct this validation failure')
     expect(prompts[1]).toContain('In block 1, return images_count as a nonnegative integer.')
+    expect(JSON.parse(prompts[1]!).messages.at(-1).content).not.toMatch(/375291234777|375291234778/)
     expect(prompts[1]).not.toMatch(/375291234567|375291234999|do not resend response/)
     expect(delivered).toEqual([JSON.stringify({ result: answer })])
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({

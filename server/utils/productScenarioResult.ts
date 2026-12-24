@@ -9,6 +9,8 @@ const strings = (value: unknown): value is string[] => Array.isArray(value) && v
 const nullableString = (value: unknown) => value === null || string(value)
 
 const MODERATION_CATEGORIES = new Set(['none', 'csam', 'terrorism', 'drugs', 'weapons', 'fraud_malware', 'human_trafficking', 'forgery', 'gambling', 'war_politics', 'escort', 'alcohol_tobacco', 'medical', 'finance_crypto', 'adult', 'impersonation'])
+// Only plausible block counts can become metadata or be quoted in correction prompts.
+const MAX_SITE_BLOCK_BOUND = 100
 
 interface ResultConstraints {
   fields?: Record<string, string>
@@ -109,7 +111,7 @@ export function scenarioConstraints(code: ScenarioPrompt | undefined, markers: u
     const min = positiveId(range?.[1])
     const max = positiveId(range?.[2])
     return {
-      siteBlockRange: min !== undefined && max !== undefined && min <= max ? [min, max] : undefined,
+      siteBlockRange: min !== undefined && max !== undefined && min <= max && max <= MAX_SITE_BLOCK_BOUND ? [min, max] : undefined,
       siteNavigationOrder: prompt.includes('The menu items of the first block in `content` must match the `navigation_title` values of the following blocks in the same order.')
     }
   }

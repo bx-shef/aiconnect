@@ -25,11 +25,11 @@ export type JobFailureReason = keyof typeof JOB_FAILURE_LABELS
 
 export const SITE_BLOCK_TEXT_FIELDS = ['context', 'navigation_title', 'goal', 'outline', 'content', 'style', 'palette'] as const
 
-export type SiteStructureViolation =
-  | { kind: 'root' }
-  | { kind: 'blockShape' | 'navigation', block: number }
-  | { kind: 'field', block: number, field: typeof SITE_BLOCK_TEXT_FIELDS[number] | 'images_count' }
-  | { kind: 'blockCount', actual: number, min: number, max: number }
+export type SiteStructureViolation
+  = { kind: 'root' }
+    | { kind: 'blockShape' | 'navigation', block: number }
+    | { kind: 'field', block: number, field: typeof SITE_BLOCK_TEXT_FIELDS[number] | 'images_count' }
+    | { kind: 'blockCount', actual: number, min: number, max: number }
 
 export interface SiteStructureRejection {
   attempt: number

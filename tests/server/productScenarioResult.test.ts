@@ -55,6 +55,7 @@ describe('measured scenario result contracts', () => {
     expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: blocks.slice(0, 5) }), constraints)).toThrow()
     expect(() => validateScenarioResult('landing_ai_site_structure', JSON.stringify({ blocks: [{ ...blocks[0], content: 'Section 3, Section 2, Section 4, Section 5, Section 6' }, ...blocks.slice(1)] }), constraints)).toThrow()
     expect(scenarioConstraints('landing_ai_site_structure', {}, 'Older closed template')).toEqual({ siteBlockRange: undefined, siteNavigationOrder: false })
+    expect(scenarioConstraints('landing_ai_site_structure', {}, 'count = independently choose an integer from 375291234567 to 375291234568')?.siteBlockRange).toBeUndefined()
   })
 
   it('rejects unknown CRM field names and non-array list values', () => {
