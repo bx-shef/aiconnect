@@ -102,6 +102,26 @@ export function flowRecommendationInstructions(code: ScenarioPrompt | undefined)
     + 'Do not infer completed tasks, employee productivity, or causal conclusions from missing distributions. Keep the requested language and JSON schema.'
 }
 
+/** The cloud product-card template asks for selling points even when CONTEXT contains only the name. */
+export function productDescriptionPrompt(provider: unknown, code: unknown, prompt: string, format: unknown): string {
+  if (provider !== 'prompt' || code !== 'selling_seo_product_description') return prompt
+  const rules = 'Write a concise factual product or service description using exclusively the supplied CONTEXT. '
+    + 'Do not invent or infer features, dimensions, materials, quality, reliability, performance, purpose, benefits, certifications, price, warranty, availability, or superiority. '
+    + 'When the CONTEXT consists only of a product name and a few attributes, repeat those facts faithfully in one short sentence. '
+    + 'For sparse data, you may add a neutral invitation to request specifications; do not add any other product claim. '
+    + 'If there is no usable product information, ask for it. Return only the description, in the requested language and format.'
+  // The measured open cloud template ends with a dedicated CONTEXT section. Retain the entire section,
+  // but remove the competing demand for selling points. Unknown template versions remain intact.
+  const header = /^You are a SEO-expert with marketing expertise\. Write in (Русский|English)\.\r?\n/.exec(prompt)
+  const context = /^CONTEXT:[ \t]*\r?\n/m.exec(prompt)
+  const knownTemplate = header && context
+    && prompt.includes('Explore the given CONTEXT about product.')
+    && prompt.includes('Return only text with resulted product/service description.')
+  if (!knownTemplate || !['default', 'text', 'html'].includes(String(format))) return `${prompt}\n\nFinal factual checks:\n${rules}`
+  const output = format === 'html' ? 'Return the description as simple HTML without Markdown fences.' : 'Return only plain text.'
+  return `${rules}\nWrite in ${header[1]}. ${output}\n\nCONTEXT:\n${prompt.slice(context.index + context[0].length)}`
+}
+
 /** Repair only the derived navigation list, after every other site structure check has passed. */
 export function repairSiteNavigation(answer: string, constraints?: ResultConstraints): string | undefined {
   const parsed = JSON.parse(answer) as { blocks: JsonObject[] }
