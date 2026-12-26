@@ -378,6 +378,39 @@ describe('durable product queue', () => {
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', scenario: 'sites', state: 'delivered', promptCode: 'landing_ai_site_moderation', failureReason: 'invalidScenarioResult' })
   })
 
+  it('grounds only the confirmed product description template without changing text or HTML delivery', async () => {
+    const prompt = 'Write a selling description. CONTEXT: Синий насос'
+    const captured: { prompt: string, format: unknown, model: string }[] = []
+    const callbacks: unknown[] = []
+    const answer = '<p>Синий насос. Уточните характеристики перед выбором.</p>'
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) {
+        const input = JSON.parse(String(init.body))
+        captured.push({ prompt: input.messages.at(-1).content, format: input.response_format, model: input.model })
+        return Response.json({ choices: [{ message: { content: answer }, finish_reason: 'stop' }] })
+      }
+      callbacks.push(JSON.parse(String(init.body)))
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({ prompt, payload_provider: 'prompt', payload_raw: 'selling_seo_product_description', response_format: 'html' }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    await enqueueTextRequest(kv, 'one', request({ prompt, payload_provider: 'text', payload_raw: 'selling_seo_product_description', callbackUrl: callback + '2' }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect(captured).toHaveLength(2)
+    expect(captured[0]?.prompt).toContain(prompt)
+    expect(captured[0]?.prompt).toContain('Base every factual claim about the product or service exclusively on the supplied CONTEXT')
+    expect(captured[0]?.prompt).toContain('write a short neutral description using just those facts')
+    expect(captured[1]?.prompt).toBe(prompt)
+    expect(captured.map(value => [value.model, value.format])).toEqual([['deepseek-flash', undefined], ['deepseek-flash', undefined]])
+    expect(callbacks).toEqual([{ result: answer }, { result: answer }])
+    expect(await productJobSummary(kv, 'one')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ state: 'delivered', outcome: 'success' }),
+      expect.objectContaining({ state: 'delivered', outcome: 'success' })
+    ]))
+  })
+
   it.each([
     { content: '{"decision":"allow"}', finish_reason: 'length', reason: 'incompleteAnswer' },
     { content: 'not json', finish_reason: 'stop', reason: 'invalidJson' }

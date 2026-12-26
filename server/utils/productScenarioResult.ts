@@ -102,6 +102,16 @@ export function flowRecommendationInstructions(code: ScenarioPrompt | undefined)
     + 'Do not infer completed tasks, employee productivity, or causal conclusions from missing distributions. Keep the requested language and JSON schema.'
 }
 
+/** The cloud product-card template asks for selling points even when CONTEXT contains only the name. */
+export function productDescriptionInstructions(provider: unknown, code: unknown): string {
+  if (provider !== 'prompt' || code !== 'selling_seo_product_description') return ''
+  return '\n\nFinal factual checks for the product description:\n'
+    + 'Base every factual claim about the product or service exclusively on the supplied CONTEXT. '
+    + 'Do not invent or infer features, dimensions, materials, quality, reliability, performance, purpose, benefits, certifications, warranty, or superiority that are not explicitly stated. '
+    + 'When the CONTEXT provides only a name or a few attributes, write a short neutral description using just those facts. You may invite the customer to ask for specifications, without implying any unknown properties. '
+    + 'If there is no usable product information, ask for it. Keep the requested language and output format.'
+}
+
 /** Repair only the derived navigation list, after every other site structure check has passed. */
 export function repairSiteNavigation(answer: string, constraints?: ResultConstraints): string | undefined {
   const parsed = JSON.parse(answer) as { blocks: JsonObject[] }
