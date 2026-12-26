@@ -399,7 +399,7 @@ describe('durable product queue', () => {
     await enqueueTextRequest(kv, 'one', request({ prompt, payload_provider: 'text', payload_raw: 'selling_seo_product_description', callbackUrl: callback + '2' }))
     await processTextJob(kv, 'one', send)
     await processTextJob(kv, 'one', send, Date.now() + 1000)
-    await enqueueTextRequest(kv, 'one', request({ prompt, payload_provider: 'prompt', payload_raw: 'correct_mistakes', callbackUrl: callback + '3' }))
+    await enqueueTextRequest(kv, 'one', request({ prompt, payload_provider: 'prompt', payload_raw: 'improve_writing', callbackUrl: callback + '3' }))
     await processTextJob(kv, 'one', send)
     await processTextJob(kv, 'one', send, Date.now() + 1000)
     await enqueueTextRequest(kv, 'one', request({ prompt: unknown, payload_provider: 'prompt', payload_raw: 'selling_seo_product_description', callbackUrl: callback + '4' }))
@@ -420,6 +420,40 @@ describe('durable product queue', () => {
     expect(callbacks).toEqual(Array(4).fill({ result: answer }))
     const jobs = await productJobSummary(kv, 'one')
     expect(jobs).toHaveLength(4)
+    expect(jobs.every(job => job.state === 'delivered' && job.outcome === 'success')).toBe(true)
+  })
+
+  it('asks only the exact correction template for replacement text without commentary', async () => {
+    const prompt = 'Correct and write using Русский.\nTEXT: Пажалуста проверьте насос.'
+    const sentPrompts: string[] = []
+    const callbacks: unknown[] = []
+    const answer = 'Пожалуйста, проверьте насос.'
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) {
+        sentPrompts.push(JSON.parse(String(init.body)).messages.at(-1).content)
+        return Response.json({ choices: [{ message: { content: answer }, finish_reason: 'stop' }] })
+      }
+      callbacks.push(JSON.parse(String(init.body)))
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    const inputs = [
+      { payload_provider: 'prompt', payload_raw: 'correct_mistakes' },
+      { payload_provider: 'text', payload_raw: 'correct_mistakes' },
+      { payload_provider: 'prompt', payload_raw: 'improve_writing' }
+    ]
+    for (const [index, input] of inputs.entries()) {
+      await enqueueTextRequest(kv, 'one', request({ ...input, prompt, callbackUrl: callback + index }))
+      await processTextJob(kv, 'one', send)
+      await processTextJob(kv, 'one', send, Date.now() + 1000)
+    }
+    expect(sentPrompts[0]).toContain(prompt)
+    expect(sentPrompts[0]).toContain('return only the corrected TEXT')
+    expect(sentPrompts[0]).toContain('On a retry, do not reproduce commentary from a previous answer')
+    expect(sentPrompts[0]).toContain('If there are no errors, follow the original no-error instruction')
+    expect(sentPrompts.slice(1)).toEqual([prompt, prompt])
+    expect(callbacks).toEqual(Array(3).fill({ result: answer }))
+    const jobs = await productJobSummary(kv, 'one')
+    expect(jobs).toHaveLength(3)
     expect(jobs.every(job => job.state === 'delivered' && job.outcome === 'success')).toBe(true)
   })
 

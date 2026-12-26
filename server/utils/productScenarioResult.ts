@@ -122,6 +122,14 @@ export function productDescriptionPrompt(provider: unknown, code: unknown, promp
   return `${rules}\nWrite in ${header[1]}. ${output}\n\nCONTEXT:\n${prompt.slice(context.index + context[0].length)}`
 }
 
+/** The editor inserts the answer as replacement text, so correction commentary would become content. */
+export function correctionOutputInstructions(provider: unknown, code: unknown): string {
+  if (provider !== 'prompt' || code !== 'correct_mistakes') return ''
+  return '\n\nFinal editor output requirements: When changes are needed, return only the corrected TEXT, preserving its language, meaning, and original formatting. '
+    + 'Do not prepend or append an introduction, summary, change log, translation, explanations, labels, or Markdown code fences. '
+    + 'On a retry, do not reproduce commentary from a previous answer. If there are no errors, follow the original no-error instruction.'
+}
+
 /** Repair only the derived navigation list, after every other site structure check has passed. */
 export function repairSiteNavigation(answer: string, constraints?: ResultConstraints): string | undefined {
   const parsed = JSON.parse(answer) as { blocks: JsonObject[] }
