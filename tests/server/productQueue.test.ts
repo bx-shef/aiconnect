@@ -379,7 +379,7 @@ describe('durable product queue', () => {
   })
 
   it('grounds only the confirmed product description template without changing text or HTML delivery', async () => {
-    const prompt = 'Write a selling description. CONTEXT: Синий насос'
+    const prompt = 'Write a selling description with unique advantages.\r\n\r\nCONTEXT: \r\n\r\nСиний насос'
     const captured: { prompt: string, format: unknown, model: string }[] = []
     const callbacks: unknown[] = []
     const answer = '<p>Синий насос. Уточните характеристики перед выбором.</p>'
@@ -392,7 +392,7 @@ describe('durable product queue', () => {
       callbacks.push(JSON.parse(String(init.body)))
       return new Response(null, { status: 200 })
     }) as typeof fetch
-    await enqueueTextRequest(kv, 'one', request({ prompt, payload_provider: 'prompt', payload_raw: 'selling_seo_product_description', response_format: 'html' }))
+    await enqueueTextRequest(kv, 'one', request({ prompt, payload_provider: 'prompt', payload_raw: 'selling_seo_product_description', payload_markers: { language: 'Русский' }, response_format: 'html' }))
     await processTextJob(kv, 'one', send)
     await processTextJob(kv, 'one', send, Date.now() + 1000)
     await enqueueTextRequest(kv, 'one', request({ prompt, payload_provider: 'text', payload_raw: 'selling_seo_product_description', callbackUrl: callback + '2' }))
@@ -402,9 +402,11 @@ describe('durable product queue', () => {
     await processTextJob(kv, 'one', send)
     await processTextJob(kv, 'one', send, Date.now() + 1000)
     expect(captured).toHaveLength(3)
-    expect(captured[0]?.prompt).toContain(prompt)
-    expect(captured[0]?.prompt).toContain('Base every factual claim about the product or service exclusively on the supplied CONTEXT')
-    expect(captured[0]?.prompt).toContain('write a short neutral description using just those facts')
+    expect(captured[0]?.prompt).not.toContain('Write a selling description with unique advantages')
+    expect(captured[0]?.prompt).toContain('using exclusively the supplied CONTEXT')
+    expect(captured[0]?.prompt).toContain('repeat those facts faithfully in one short sentence')
+    expect(captured[0]?.prompt).toContain('Requested language: Русский')
+    expect(captured[0]?.prompt).toContain('CONTEXT:\n\r\nСиний насос')
     expect(captured[1]?.prompt).toBe(prompt)
     expect(captured[2]?.prompt).toBe(prompt)
     expect(captured.map(value => [value.model, value.format])).toEqual(Array(3).fill(['deepseek-flash', undefined]))

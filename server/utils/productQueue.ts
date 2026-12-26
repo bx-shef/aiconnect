@@ -7,7 +7,7 @@ import { completeTextModel, redactProviderSecrets, SettingsError } from './produ
 import { resolveAudioModel, resolveTextModel } from './productSettings'
 import { Shield } from './privacy/shield'
 import { MISSING_USER_COMMAND_MESSAGE, SCENARIO_PROMPTS, scenarioPrompt, type JobFailureReason, type ScenarioPrompt, type SiteStructureRejection, type TextScenario } from '#shared/productScenarios'
-import { flowRecommendationInstructions, productDescriptionInstructions, repairSiteNavigation, scenarioConstraints, SiteStructureError, siteStructureInstructions, validateScenarioResult } from './productScenarioResult'
+import { flowRecommendationInstructions, productDescriptionPrompt, repairSiteNavigation, scenarioConstraints, SiteStructureError, siteStructureInstructions, validateScenarioResult } from './productScenarioResult'
 import { downloadAudio, downloadRecording, recognizeAudio, transcribeAudio, validateMediaUrl } from './productMedia'
 import { requireProductLicense } from './productLicense'
 import { recordProductTrace } from './productTrace'
@@ -162,7 +162,7 @@ function readRequest(raw: string, domain: string, category: 'text' | 'audio' | '
     && [markers.user_message, markers.original_message].every(value => value == null || (typeof value === 'string' && !value.trim()))
   return {
     input: {
-      prompt: body.prompt + productDescriptionInstructions(body.payload_provider, body.payload_raw),
+      prompt: productDescriptionPrompt(body.payload_provider, body.payload_raw, body.prompt, markers?.language),
       role: typeof body.payload_role === 'string' ? body.payload_role : '',
       context: context.length ? context : undefined,
       json: format === 'json' || format === 'json_object' || Boolean(promptCode && SCENARIO_PROMPTS[promptCode].json),
