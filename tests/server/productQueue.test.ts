@@ -398,17 +398,20 @@ describe('durable product queue', () => {
     await enqueueTextRequest(kv, 'one', request({ prompt, payload_provider: 'text', payload_raw: 'selling_seo_product_description', callbackUrl: callback + '2' }))
     await processTextJob(kv, 'one', send)
     await processTextJob(kv, 'one', send, Date.now() + 1000)
-    expect(captured).toHaveLength(2)
+    await enqueueTextRequest(kv, 'one', request({ prompt, payload_provider: 'prompt', payload_raw: 'correct_mistakes', callbackUrl: callback + '3' }))
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect(captured).toHaveLength(3)
     expect(captured[0]?.prompt).toContain(prompt)
     expect(captured[0]?.prompt).toContain('Base every factual claim about the product or service exclusively on the supplied CONTEXT')
     expect(captured[0]?.prompt).toContain('write a short neutral description using just those facts')
     expect(captured[1]?.prompt).toBe(prompt)
-    expect(captured.map(value => [value.model, value.format])).toEqual([['deepseek-flash', undefined], ['deepseek-flash', undefined]])
-    expect(callbacks).toEqual([{ result: answer }, { result: answer }])
-    expect(await productJobSummary(kv, 'one')).toEqual(expect.arrayContaining([
-      expect.objectContaining({ state: 'delivered', outcome: 'success' }),
-      expect.objectContaining({ state: 'delivered', outcome: 'success' })
-    ]))
+    expect(captured[2]?.prompt).toBe(prompt)
+    expect(captured.map(value => [value.model, value.format])).toEqual(Array(3).fill(['deepseek-flash', undefined]))
+    expect(callbacks).toEqual(Array(3).fill({ result: answer }))
+    const jobs = await productJobSummary(kv, 'one')
+    expect(jobs).toHaveLength(3)
+    expect(jobs.every(job => job.state === 'delivered' && job.outcome === 'success')).toBe(true)
   })
 
   it.each([
