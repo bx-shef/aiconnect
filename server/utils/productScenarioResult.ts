@@ -90,6 +90,18 @@ export function siteStructureInstructions(code: ScenarioPrompt | undefined, cons
   return checks.length ? `\n\nFinal contract checks:\n${checks.join('\n')}` : ''
 }
 
+/** The cloud prompt introduces all input tasks as completed, even when the measured completion count is zero. */
+export function flowRecommendationInstructions(code: ScenarioPrompt | undefined): string {
+  if (code !== 'flows_recommendations') return ''
+  return '\n\nFinal factual checks for this flow:\n'
+    + 'Use only the actual INPUT JSON. The examples and the introductory description are not facts about this flow. '
+    + 'tasks_by_date.count and avg_daily_tasks_count count created tasks, including unfinished tasks; do not describe them as completed. '
+    + 'completed_on_time_tasks_count is the actual number completed on time. A team_efficiency_percentage of 100 or a total_overdue_tasks_count of 0 does not establish that any task has been completed. '
+    + 'If completed_on_time_tasks_count is zero, explicitly say that no tasks have yet been recorded as completed on time. '
+    + 'Zero average completion time or comments without completed-task observations means there is no supporting measurement; do not claim instant completion, speed, or productivity from it. '
+    + 'Do not infer completed tasks, employee productivity, or causal conclusions from missing distributions. Keep the requested language and JSON schema.'
+}
+
 /** Repair only the derived navigation list, after every other site structure check has passed. */
 export function repairSiteNavigation(answer: string, constraints?: ResultConstraints): string | undefined {
   const parsed = JSON.parse(answer) as { blocks: JsonObject[] }

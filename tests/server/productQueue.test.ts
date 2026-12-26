@@ -337,8 +337,16 @@ describe('durable product queue', () => {
       if (url.includes('deepseek.com')) {
         const input = JSON.parse(String(init.body))
         chosen.push(input.model)
+        const prompt = input.messages.at(-1).content
+        if (input.model === 'deepseek-v4-pro') {
+          expect(prompt).toContain('tasks_by_date.count and avg_daily_tasks_count count created tasks, including unfinished tasks')
+          expect(prompt).toContain('If completed_on_time_tasks_count is zero, explicitly say that no tasks have yet been recorded as completed on time')
+          expect(prompt).toContain('Zero average completion time or comments without completed-task observations')
+        } else {
+          expect(prompt).not.toContain('Final factual checks for this flow')
+        }
         const content = input.model === 'deepseek-v4-pro'
-          ? JSON.stringify({ positive_highlights: ['Все задачи завершены'], advices: [] })
+          ? JSON.stringify({ positive_highlights: ['Пока нет просроченных задач'], advices: [] })
           : 'Обычный текст'
         return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] })
       }
