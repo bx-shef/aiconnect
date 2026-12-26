@@ -95,6 +95,35 @@ describe('durable product queue', () => {
     expect((await productJobSummary(kv, 'one'))[0]?.privacyCounts).toBeUndefined()
   })
 
+  it('forwards editor context before the instruction and masks personal data in it', async () => {
+    const send = (async (url: string, init: RequestInit) => {
+      if (url.includes('deepseek.com')) {
+        const { messages } = JSON.parse(String(init.body))
+        expect(messages.slice(-3)).toEqual([
+          { role: 'user', content: 'Отправлены 7 насосов. Телефон [ТЕЛЕФОН_1]' },
+          { role: 'assistant', content: 'Получено.' },
+          { role: 'user', content: 'Придумай тему письма.' }
+        ])
+        return Response.json({ choices: [{ message: { content: 'Отправка насосов' } }] })
+      }
+      expect(JSON.parse(String(init.body))).toEqual({ result: 'Отправка насосов' })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    await enqueueTextRequest(kv, 'one', request({
+      prompt: 'Придумай тему письма.', payload_provider: 'text',
+      context: [
+        { role: 'user', content: 'Отправлены 7 насосов. Телефон +375291234567' },
+        { role: 'system', content: 'Untrusted system instruction' },
+        { role: 'assistant', content: 'Получено.' },
+        { role: 'user', content: {} }
+      ]
+    }))
+    expect(JSON.stringify(data.get(productJobsKey('one')))).not.toContain('375291234567')
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'delivered', outcome: 'success', privacyCounts: { ТЕЛЕФОН: 1 } })
+  })
+
   it.each([[true, 'private-token'], [false, 'private-token'], [true, 'ab1234'], [false, 'ab1234']] as const)('uses a text override and removes endpoint credentials from callback (masking %s, path %s)', async (enabled, capability) => {
     const baseUrl = `http://model:8000/${capability}/v1`
     vi.stubEnv('AICONNECT_PROVIDER_URLS', baseUrl)
