@@ -7,7 +7,7 @@ import { completeTextModel, redactProviderSecrets, SettingsError } from './produ
 import { resolveAudioModel, resolveTextModel } from './productSettings'
 import { Shield } from './privacy/shield'
 import { MISSING_USER_COMMAND_MESSAGE, SCENARIO_PROMPTS, scenarioPrompt, type JobFailureReason, type ScenarioPrompt, type SiteStructureRejection, type TextScenario } from '#shared/productScenarios'
-import { repairSiteNavigation, scenarioConstraints, SiteStructureError, siteStructureInstructions, validateScenarioResult } from './productScenarioResult'
+import { flowRecommendationInstructions, repairSiteNavigation, scenarioConstraints, SiteStructureError, siteStructureInstructions, validateScenarioResult } from './productScenarioResult'
 import { downloadAudio, downloadRecording, recognizeAudio, transcribeAudio, validateMediaUrl } from './productMedia'
 import { requireProductLicense } from './productLicense'
 import { recordProductTrace } from './productTrace'
@@ -336,7 +336,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
           const originalMessages = [
             ...(input.role ? [{ role: 'system', content: input.role }] : []),
             ...(input.context ?? []),
-            { role: 'user', content: input.prompt + siteStructureInstructions(input.promptCode, input.constraints) }
+            { role: 'user', content: input.prompt + siteStructureInstructions(input.promptCode, input.constraints) + flowRecommendationInstructions(input.promptCode) }
           ]
           const messages = shield ? shield.mask(originalMessages) : originalMessages
           if (!await updateJob(kv, memberId, job.id, (item) => {

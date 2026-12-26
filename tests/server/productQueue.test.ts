@@ -333,12 +333,14 @@ describe('durable product queue', () => {
     const updated = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'Pro', model: 'deepseek-v4-pro', connectionId: own.connections[0]!.id })
     await changeProductSettings(kv, 'one', { action: 'setScenarioModel', scenario: 'flows', id: updated.models[1]!.id })
     const chosen: string[] = []
+    const prompts: string[] = []
     const send = (async (url: string, init: RequestInit) => {
       if (url.includes('deepseek.com')) {
         const input = JSON.parse(String(init.body))
         chosen.push(input.model)
+        prompts.push(input.messages.at(-1).content)
         const content = input.model === 'deepseek-v4-pro'
-          ? JSON.stringify({ positive_highlights: ['Все задачи завершены'], advices: [] })
+          ? JSON.stringify({ positive_highlights: ['Пока нет просроченных задач'], advices: [] })
           : 'Обычный текст'
         return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] })
       }
@@ -349,8 +351,16 @@ describe('durable product queue', () => {
     await processTextJob(kv, 'one', send, Date.now() + 1000)
     await enqueueTextRequest(kv, 'one', request({ payload_provider: 'text', payload_raw: 'flows_recommendations', callbackUrl: callback + '2' }))
     await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
     expect(chosen).toEqual(['deepseek-v4-pro', 'deepseek-flash'])
-    expect((await productJobSummary(kv, 'one')).some(job => job.scenario === 'flows' && job.model === 'deepseek-v4-pro')).toBe(true)
+    expect(prompts[0]).toContain('tasks_by_date.count and avg_daily_tasks_count count created tasks, including unfinished tasks')
+    expect(prompts[0]).toContain('If completed_on_time_tasks_count is zero, explicitly say that no tasks have yet been recorded as completed on time')
+    expect(prompts[0]).toContain('Zero average completion time or comments without completed-task observations')
+    expect(prompts[1]).not.toContain('Final factual checks for this flow')
+    expect(await productJobSummary(kv, 'one')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ scenario: 'flows', model: 'deepseek-v4-pro', state: 'delivered', outcome: 'success' }),
+      expect.objectContaining({ model: 'deepseek-flash', state: 'delivered', outcome: 'success' })
+    ]))
     await changeProductSettings(kv, 'one', { action: 'deleteModel', id: updated.models[1]!.id })
     expect((await getProductSettings(kv, 'one')).textRoutes).toEqual({})
   })
