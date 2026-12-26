@@ -94,7 +94,7 @@ export function siteStructureInstructions(code: ScenarioPrompt | undefined, cons
 export function flowRecommendationInstructions(code: ScenarioPrompt | undefined): string {
   if (code !== 'flows_recommendations') return ''
   return '\n\nFinal factual checks for this flow:\n'
-    + 'Use only the actual INPUT JSON. The examples and the introductory description are not facts about this flow. '
+    + 'Use the actual INPUT JSON for all factual claims about observed tasks and outcomes. Use the supplied flow settings as context for recommendations. The examples and the introductory description are not facts about this flow. '
     + 'tasks_by_date.count and avg_daily_tasks_count count created tasks, including unfinished tasks; do not describe them as completed. '
     + 'completed_on_time_tasks_count is the actual number completed on time. A team_efficiency_percentage of 100 or a total_overdue_tasks_count of 0 does not establish that any task has been completed. '
     + 'If completed_on_time_tasks_count is zero, explicitly say that no tasks have yet been recorded as completed on time. '
