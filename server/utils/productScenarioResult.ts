@@ -103,7 +103,7 @@ export function flowRecommendationInstructions(code: ScenarioPrompt | undefined)
 }
 
 /** The cloud product-card template asks for selling points even when CONTEXT contains only the name. */
-export function productDescriptionPrompt(provider: unknown, code: unknown, prompt: string, language: unknown): string {
+export function productDescriptionPrompt(provider: unknown, code: unknown, prompt: string, format: unknown): string {
   if (provider !== 'prompt' || code !== 'selling_seo_product_description') return prompt
   const rules = 'Write a concise factual product or service description using exclusively the supplied CONTEXT. '
     + 'Do not invent or infer features, dimensions, materials, quality, reliability, performance, purpose, benefits, certifications, price, warranty, availability, or superiority. '
@@ -112,11 +112,14 @@ export function productDescriptionPrompt(provider: unknown, code: unknown, promp
     + 'If there is no usable product information, ask for it. Return only the description, in the requested language and format.'
   // The measured open cloud template ends with a dedicated CONTEXT section. Retain the entire section,
   // but remove the competing demand for selling points. Unknown template versions remain intact.
+  const header = /^You are a SEO-expert with marketing expertise\. Write in (Русский|English)\.\r?\n/.exec(prompt)
   const context = /^CONTEXT:[ \t]*\r?\n/m.exec(prompt)
-  if (!context) return `${prompt}\n\nFinal factual checks:\n${rules}`
-  const requestedLanguage = typeof language === 'string' && /^[\p{L}\p{M} -]{1,50}$/u.test(language)
-    ? language : 'the language of the context'
-  return `${rules}\nRequested language: ${requestedLanguage}.\n\nCONTEXT:\n${prompt.slice(context.index + context[0].length)}`
+  const knownTemplate = header && context
+    && prompt.includes('Explore the given CONTEXT about product.')
+    && prompt.includes('Return only text with resulted product/service description.')
+  if (!knownTemplate || !['default', 'text', 'html'].includes(String(format))) return `${prompt}\n\nFinal factual checks:\n${rules}`
+  const output = format === 'html' ? 'Return the description as simple HTML without Markdown fences.' : 'Return only plain text.'
+  return `${rules}\nWrite in ${header[1]}. ${output}\n\nCONTEXT:\n${prompt.slice(context.index + context[0].length)}`
 }
 
 /** Repair only the derived navigation list, after every other site structure check has passed. */

@@ -162,7 +162,7 @@ function readRequest(raw: string, domain: string, category: 'text' | 'audio' | '
     && [markers.user_message, markers.original_message].every(value => value == null || (typeof value === 'string' && !value.trim()))
   return {
     input: {
-      prompt: productDescriptionPrompt(body.payload_provider, body.payload_raw, body.prompt, markers?.language),
+      prompt: productDescriptionPrompt(body.payload_provider, body.payload_raw, body.prompt, format),
       role: typeof body.payload_role === 'string' ? body.payload_role : '',
       context: context.length ? context : undefined,
       json: format === 'json' || format === 'json_object' || Boolean(promptCode && SCENARIO_PROMPTS[promptCode].json),
