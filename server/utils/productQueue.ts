@@ -19,6 +19,7 @@ type ResultBody = { result: string } | { message: string, code: number, api_requ
 interface RequestInput {
   prompt: string
   role: string
+  context?: { role: 'user' | 'assistant', content: string }[]
   json: boolean
   maxTokens: number
   callbackUrl: string
@@ -141,6 +142,17 @@ function readRequest(raw: string, domain: string, category: 'text' | 'audio' | '
     throw new SettingsError(400, 'Unsupported response format')
   }
   const number = Number(body.max_tokens)
+  // Cloud mail subject generation supplies the editor content as chat history.
+  const context: NonNullable<RequestInput['context']> = []
+  if (Array.isArray(body.context)) {
+    for (const message of body.context) {
+      if (!message || typeof message !== 'object' || Array.isArray(message)) continue
+      if ((message.role === 'user' || message.role === 'assistant')
+        && typeof message.content === 'string' && message.content.trim()) {
+        context.push({ role: message.role, content: message.content })
+      }
+    }
+  }
   const markers = body.payload_markers && typeof body.payload_markers === 'object' && !Array.isArray(body.payload_markers) ? body.payload_markers as Record<string, unknown> : undefined
   const missingUserCommand = body.payload_provider === 'prompt' && body.payload_raw === 'zero_prompt'
     && typeof body.payload_prompt_text === 'string'
@@ -152,6 +164,7 @@ function readRequest(raw: string, domain: string, category: 'text' | 'audio' | '
     input: {
       prompt: body.prompt,
       role: typeof body.payload_role === 'string' ? body.payload_role : '',
+      context: context.length ? context : undefined,
       json: format === 'json' || format === 'json_object' || Boolean(promptCode && SCENARIO_PROMPTS[promptCode].json),
       maxTokens: Number.isInteger(number) && number > 0 ? Math.min(number, 8192) : 2048,
       callbackUrl: validCallback(body.callbackUrl, domain),
@@ -322,6 +335,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
           const shield = model.privacyMask ? new Shield() : null
           const originalMessages = [
             ...(input.role ? [{ role: 'system', content: input.role }] : []),
+            ...(input.context ?? []),
             { role: 'user', content: input.prompt + siteStructureInstructions(input.promptCode, input.constraints) }
           ]
           const messages = shield ? shield.mask(originalMessages) : originalMessages
