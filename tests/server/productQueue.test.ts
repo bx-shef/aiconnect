@@ -577,10 +577,11 @@ describe('durable product queue', () => {
     { marker: true, response: null, prefix: '' },
     { marker: true, response: null, prefix: '', timeout: true },
     { marker: true, response: null, prefix: '', nearExpiry: true },
+    { marker: true, response: '{"emotions":["радость"]}', prefix: '', interrupted: true },
     { marker: 'true', response: null, prefix: '' },
     { marker: false, response: null, prefix: '' },
     { marker: undefined, response: null, prefix: '' }
-  ])('adds only permitted emotion labels on explicit opt-in (%j)', async ({ marker, response, prefix, timeout, nearExpiry }) => {
+  ])('adds only permitted emotion labels on explicit opt-in (%j)', async ({ marker, response, prefix, timeout, nearExpiry, interrupted }) => {
     vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://asr.example.test/v1')
     const configured = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', baseUrl: 'https://asr.example.test/v1', key: 'asr-key' })
     await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'ASR', model: 'large-v3-turbo', connectionId: configured.connections[1]!.id })
@@ -595,6 +596,8 @@ describe('durable product queue', () => {
     let callbackCalls = 0
     const time = Date.now()
     const date = vi.spyOn(Date, 'now').mockReturnValue(time)
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
+    const save = vi.spyOn(kv, 'setItem')
     const send = (async (url: string, init: RequestInit) => {
       if (url === media) return new Response(Uint8Array.from([0, 0, 0, 8, 0x66, 0x74, 0x79, 0x70]), { headers: { 'Content-Type': 'audio/mp4' } })
       if (url === 'https://asr.example.test/v1/audio/transcriptions') {
@@ -609,6 +612,7 @@ describe('durable product queue', () => {
         expect(String(init.body)).toContain('Спасибо за помощь')
         expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'callback', outcome: 'success', emotionStatus: 'fallback' })
         if (timeout) throw new DOMException('timeout', 'TimeoutError')
+        if (interrupted) save.mockRejectedValueOnce(new Error('worker interrupted'))
         if (response === null) return new Response(null, { status: 503 })
         return Response.json({ choices: [{ message: { content: response }, finish_reason: 'stop' }], usage: { total_tokens: 18 } })
       }
@@ -619,8 +623,17 @@ describe('durable product queue', () => {
     }) as typeof fetch
     try {
       await enqueueProductRequest(kv, 'one', body, 'audio')
-      await processTextJob(kv, 'one', send)
-      if (nearExpiry) expect(callbackCalls).toBe(1)
+      if (interrupted) {
+        await expect(processTextJob(kv, 'one', send)).rejects.toThrow('worker interrupted')
+        expect(callbackCalls).toBe(0)
+        expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'callback', emotionStatus: 'fallback' })
+      } else {
+        await processTextJob(kv, 'one', send)
+      }
+      if (nearExpiry) {
+        expect(callbackCalls).toBe(1)
+        expect(timeoutSpy).toHaveBeenLastCalledWith(4000)
+      }
       await processTextJob(kv, 'one', send, Date.now() + 1000)
       expect(asrCalls).toBe(1)
       expect(callbackCalls).toBe(1)
@@ -632,6 +645,8 @@ describe('durable product queue', () => {
         callbackAttempts: 1
       })
     } finally {
+      save.mockRestore()
+      timeoutSpy.mockRestore()
       date.mockRestore()
     }
   })

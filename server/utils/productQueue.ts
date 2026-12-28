@@ -342,8 +342,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
 
               try {
                 const textModel = await resolveTextModel(kv, memberId)
-                const budget = Math.min(30_000, job.expiresAt - Date.now() - 5000)
-                if (budget <= 0) throw new SettingsError(408, 'Emotion analysis deadline')
+                if (job.expiresAt - Date.now() <= 11_000) throw new SettingsError(408, 'Emotion analysis deadline')
                 const shield = textModel.privacyMask ? new Shield() : null
                 const transcript = Array.from(answer).slice(0, 6000).join('')
                 const messages = [
@@ -358,6 +357,8 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
                   item.privacyCounts = shield?.stats()
                 })) return
 
+                const budget = Math.min(30_000, job.expiresAt - Date.now() - 11_000)
+                if (budget <= 0) throw new SettingsError(408, 'Emotion analysis deadline')
                 const signal = AbortSignal.timeout(budget)
                 const result = await completeTextModel({
                   kind: textModel.provider, baseUrl: textModel.baseUrl, key: textModel.key, model: textModel.model,
@@ -428,21 +429,23 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
         prepareCallback(item, callback)
       })
       if (saved && job.category === 'audio' && input.audio?.detectEmotions === true && 'result' in callback.body) {
-        await deliverCallback(kv, memberId, job.id, portal.domain, callback, send, Date.now())
+        await deliverCallback(kv, memberId, job.id, portal.domain, callback, send, Date.now(), job.expiresAt)
       }
       return
     }
 
-    await deliverCallback(kv, memberId, job.id, portal.domain, open<CallbackInput>(job.payload!), send, now)
+    await deliverCallback(kv, memberId, job.id, portal.domain, open<CallbackInput>(job.payload!), send, now, job.emotionStatus ? job.expiresAt : undefined)
   })
 }
 
-async function deliverCallback(kv: KeyValue, memberId: string, id: string, domain: string, callback: CallbackInput, send: typeof fetch, now: number): Promise<void> {
+async function deliverCallback(kv: KeyValue, memberId: string, id: string, domain: string, callback: CallbackInput, send: typeof fetch, now: number, deadline?: number): Promise<void> {
   let status = 0
   try {
     const url = validCallback(callback.url, domain)
+    const budget = deadline === undefined ? 10_000 : Math.min(10_000, deadline - Date.now())
+    if (budget <= 0) return
     const response = await send(url, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(budget),
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(callback.body)
     })
     status = response.status
