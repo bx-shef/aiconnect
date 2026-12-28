@@ -10,6 +10,7 @@ export const PROVIDER_PRESETS = {
 
 export type ProviderKind = keyof typeof PROVIDER_PRESETS
 export type ModelCategory = 'text' | 'audio' | 'file'
+export type EmotionMode = 'off' | 'text' | 'ser'
 
 export function modelCategory(provider: ProviderKind): ModelCategory {
   if (provider === 'standAsr') return 'audio'
@@ -48,7 +49,7 @@ export interface ProductSettingsView {
   defaultAudioModelId: string | null
   textRoutes: TextRoutes
   privacyMask: boolean
-  ser?: { mode: 'text' | 'ser', available: boolean, configured: boolean, assigned: boolean, model?: string }
+  ser?: { mode: EmotionMode, available: boolean, configured: boolean, assigned: boolean, model?: string }
 }
 
 export function productModeEnabled(value: unknown): boolean {

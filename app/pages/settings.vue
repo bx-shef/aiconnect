@@ -971,6 +971,26 @@ onMounted(async () => {
                       @update:model-value="change({ action: 'setAudioModel', id: $event === 'none' || $event === 'default' ? null : $event }, 'Модель речи сохранена.')"
                     />
                   </SettingsRow>
+                  <SettingsRow
+                    v-if="state.ser"
+                    label="Анализ эмоций"
+                    hint="Для голосовых сообщений и видеокружков. Выключение сохраняет только расшифровку речи."
+                  >
+                    <B24SelectMenu
+                      :model-value="state.ser.mode"
+                      :items="[
+                        { label: 'Только расшифровка', value: 'off' },
+                        { label: 'Эмоции по тексту', value: 'text' },
+                        ...(state.ser.mode === 'ser' ? [{ label: 'Эмоции по звуку (эксперимент)', value: 'ser' }] : [])
+                      ]"
+                      :search-input="false"
+                      value-key="value"
+                      :disabled="busy"
+                      aria-label="Анализ эмоций"
+                      class="w-full"
+                      @update:model-value="change({ action: 'setEmotionMode', mode: $event }, 'Режим анализа эмоций сохранён.')"
+                    />
+                  </SettingsRow>
                 </SettingsCard>
               </template>
 
@@ -1010,7 +1030,7 @@ onMounted(async () => {
                 </SettingsCard>
                 <SettingsCard
                   title="Распознавание речи"
-                  hint="Распознавание отправляет аудиофайл на настроенный сервер. Если Битрикс24 запрашивает эмоции, текстовая модель оценивает их по расшифровке."
+                  hint="Распознавание отправляет аудиофайл на настроенный сервер. Анализ эмоций настраивается в разделе «Операции BitrixGPT»."
                 >
                   <p class="py-2 text-sm">
                     {{ audioAvailable ? registrationLabels[audioRegistrationState] : 'Сервер распознавания не настроен.' }}

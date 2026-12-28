@@ -362,7 +362,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
                       emotionLabeled = true
                     }
                   }
-                } else {
+                } else if (mode === 'text') {
                   const textModel = await resolveTextModel(kv, memberId)
                   if (job.expiresAt - Date.now() <= 11_000) throw new SettingsError(408, 'Emotion analysis deadline')
                   const shield = textModel.privacyMask ? new Shield() : null
