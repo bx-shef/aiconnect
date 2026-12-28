@@ -7,7 +7,7 @@ import { completeTextModel, redactProviderSecrets, SettingsError } from './produ
 import { resolveAudioModel, resolveTextModel } from './productSettings'
 import { Shield } from './privacy/shield'
 import { MISSING_USER_COMMAND_MESSAGE, SCENARIO_PROMPTS, scenarioPrompt, type JobFailureReason, type ScenarioPrompt, type SiteStructureRejection, type TextScenario } from '#shared/productScenarios'
-import { correctionOutputInstructions, flowRecommendationInstructions, productDescriptionPrompt, repairSiteNavigation, scenarioConstraints, SiteStructureError, siteStructureInstructions, validateScenarioResult } from './productScenarioResult'
+import { scenarioConstraints, SiteStructureError, validateScenarioResult } from './productScenarioResult'
 import { downloadAudio, downloadRecording, recognizeAudio, transcribeAudio, validateMediaUrl } from './productMedia'
 import { requireProductLicense } from './productLicense'
 import { recordProductTrace } from './productTrace'
@@ -162,7 +162,7 @@ function readRequest(raw: string, domain: string, category: 'text' | 'audio' | '
     && [markers.user_message, markers.original_message].every(value => value == null || (typeof value === 'string' && !value.trim()))
   return {
     input: {
-      prompt: productDescriptionPrompt(body.payload_provider, body.payload_raw, body.prompt, format) + correctionOutputInstructions(body.payload_provider, body.payload_raw),
+      prompt: body.prompt,
       role: typeof body.payload_role === 'string' ? body.payload_role : '',
       context: context.length ? context : undefined,
       json: format === 'json' || format === 'json_object' || Boolean(promptCode && SCENARIO_PROMPTS[promptCode].json),
@@ -279,9 +279,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
       let callback = failure(input)
       let totalTokens: number | undefined
       let failureReason: JobFailureReason | undefined
-      let correctionAttempted = false
       const siteStructureRejections: SiteStructureRejection[] = []
-      let siteNavigationNormalized = false
       try {
         await requireProductLicense(kv, memberId)
         if (input.missingUserCommand) {
@@ -336,7 +334,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
           const originalMessages = [
             ...(input.role ? [{ role: 'system', content: input.role }] : []),
             ...(input.context ?? []),
-            { role: 'user', content: input.prompt + siteStructureInstructions(input.promptCode, input.constraints) + flowRecommendationInstructions(input.promptCode) }
+            { role: 'user', content: input.prompt }
           ]
           const messages = shield ? shield.mask(originalMessages) : originalMessages
           if (!await updateJob(kv, memberId, job.id, (item) => {
@@ -347,40 +345,17 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
             item.privacyCounts = shield?.stats()
           })) return
           callback = failure(input, true)
-          const complete = async (requestMessages: typeof messages, attempt: number) => {
-            const answer = await completeTextModel({
-              kind: model.provider, model: model.model, key: model.key, baseUrl: model.baseUrl,
-              messages: requestMessages, maxTokens: input.maxTokens, json: input.json
-            }, send, (tokens) => { totalTokens = (totalTokens ?? 0) + tokens })
-            const restored = redactProviderSecrets(shield ? shield.restore(answer) : answer, model.key, model.provider === 'custom' ? model.baseUrl : '', input.json)
-            try {
-              return validateScenarioResult(input.promptCode, restored, input.constraints)
-            } catch (error) {
-              if (error instanceof SiteStructureError) {
-                siteStructureRejections.push({ attempt, violation: error.violation })
-                if (error.violation.kind === 'navigation') {
-                  const corrected = repairSiteNavigation(restored, input.constraints)
-                  if (corrected !== undefined) {
-                    siteNavigationNormalized = true
-                    return corrected
-                  }
-                }
-              }
-              throw error
-            }
-          }
+          const answer = await completeTextModel({
+            kind: model.provider, model: model.model, key: model.key, baseUrl: model.baseUrl,
+            messages, maxTokens: input.maxTokens, json: input.json
+          }, send, (tokens) => { totalTokens = (totalTokens ?? 0) + tokens })
+          const restored = redactProviderSecrets(shield ? shield.restore(answer) : answer, model.key, model.provider === 'custom' ? model.baseUrl : '', input.json)
           let result: string
           try {
-            result = await complete(messages, job.modelAttempts + 1)
+            result = validateScenarioResult(input.promptCode, restored, input.constraints)
           } catch (error) {
-            // Reserve the provider and callback timeouts plus a small scheduling margin.
-            if (!(error instanceof SiteStructureError) || job.expiresAt - Date.now() < 75_000) throw error
-            correctionAttempted = true
-            if (!await updateJob(kv, memberId, job.id, (item) => {
-              item.modelAttempts++
-              item.siteStructureRejections = [...siteStructureRejections]
-            })) return
-            result = await complete([...messages, { role: 'user', content: `Regenerate the complete JSON from the original instructions. Correct this validation failure: ${error.correction}` }], job.modelAttempts + 2)
+            if (error instanceof SiteStructureError) siteStructureRejections.push({ attempt: job.modelAttempts + 1, violation: error.violation })
+            throw error
           }
           callback = { url: input.callbackUrl, body: { result } }
         }
@@ -394,7 +369,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
         if (error instanceof SettingsError && error.status === 403 && error.message === 'Активируйте лицензию AI Connect в настройках.') {
           callback = { url: input.errorCallbackUrl, body: { message: error.message, code: 403, api_request_completed: false } }
         }
-        if (error instanceof SettingsError && error.status === 429 && !correctionAttempted && job.modelAttempts < 1 && job.category !== 'call') {
+        if (error instanceof SettingsError && error.status === 429 && job.modelAttempts < 1 && job.category !== 'call') {
           await updateJob(kv, memberId, job.id, (item) => {
             item.state = 'queued'
             item.nextAt = now + 5000
@@ -406,7 +381,6 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
         if (totalTokens !== undefined) item.totalTokens = totalTokens
         if (failureReason) item.failureReason = failureReason
         if (siteStructureRejections.length) item.siteStructureRejections = siteStructureRejections
-        if (siteNavigationNormalized) item.siteNavigationNormalized = true
         prepareCallback(item, callback)
       })
       return
