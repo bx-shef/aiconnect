@@ -651,6 +651,62 @@ describe('durable product queue', () => {
     }
   })
 
+  it.each([
+    { mode: 'default removed', textCalls: 0, prefix: '' },
+    { mode: 'text unauthorized', textCalls: 0, prefix: '' },
+    { mode: 'text rate limited', textCalls: 1, prefix: '' },
+    { mode: 'enriched callback retry', textCalls: 1, prefix: '[i][color=#828B95]Эмоции: радость[/color][/i]\n' }
+  ])('retains ASR through a new emotion failure or callback retry: $mode', async ({ mode, textCalls, prefix }) => {
+    vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://asr.example.test/v1')
+    const configured = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', baseUrl: 'https://asr.example.test/v1', key: 'asr-key' })
+    await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'ASR', model: 'large-v3-turbo', connectionId: configured.connections[1]!.id })
+
+    if (mode === 'text unauthorized') {
+      vi.stubEnv('AICONNECT_PROVIDER_URLS', 'https://text.example.test/v1')
+      const custom = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Local text', provider: 'custom', baseUrl: 'https://text.example.test/v1', key: 'test-key' })
+      const settings = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'Local text', model: 'test-model', connectionId: custom.connections.at(-1)!.id })
+      await changeProductSettings(kv, 'one', { action: 'setDefaultModel', id: settings.models.at(-1)!.id })
+      vi.stubEnv('AICONNECT_PROVIDER_URLS', '')
+    }
+    if (mode === 'default removed') {
+      const settings = await getProductSettings(kv, 'one')
+      await changeProductSettings(kv, 'one', { action: 'deleteModel', id: settings.defaultTextModelId })
+    }
+
+    const media = 'https://cdn-ru.bitrix24.ru/voice'
+    const transcript = 'Синтетический контроль — спасибо!'
+    const outbound: string[] = []
+    const callbacks: unknown[] = []
+    const send = (async (url: string, init: RequestInit) => {
+      outbound.push(url)
+      if (url === media) return new Response(Uint8Array.from([0x49, 0x44, 0x33, 0, 0]), { headers: { 'Content-Type': 'audio/mpeg' } })
+      if (url === 'https://asr.example.test/v1/audio/transcriptions') return Response.json({ text: transcript })
+      if (url.includes('deepseek.com')) {
+        if (mode === 'text rate limited') return new Response(null, { status: 429 })
+        return Response.json({ choices: [{ message: { content: '{"emotions":["радость"]}' }, finish_reason: 'stop' }] })
+      }
+      if (url === callback) {
+        callbacks.push(JSON.parse(String(init.body)))
+        return new Response(null, { status: callbacks.length === 1 ? 503 : 200 })
+      }
+      throw new Error('Unexpected destination')
+    }) as typeof fetch
+
+    await enqueueProductRequest(kv, 'one', request({
+      payload_provider: 'audio', prompt: { file: media, fileExtension: '' },
+      payload_markers: { type: 'audio/mpeg', detectEmotions: true }
+    }), 'audio')
+    await processTextJob(kv, 'one', send)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'callback', outcome: 'success', callbackAttempts: 1 })
+    await processTextJob(kv, 'one', send, Date.now() + 6000)
+    expect(callbacks).toEqual([{ result: prefix + transcript }, { result: prefix + transcript }])
+    expect(outbound.filter(url => url === media)).toHaveLength(1)
+    expect(outbound.filter(url => url.includes('/audio/transcriptions'))).toHaveLength(1)
+    expect(outbound.filter(url => url.includes('/chat/completions'))).toHaveLength(textCalls)
+    expect(outbound.some(url => url.includes('text.example.test'))).toBe(false)
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'delivered', outcome: 'success', callbackAttempts: 2, modelAttempts: 1 + textCalls, emotionStatus: prefix ? 'labeled' : 'fallback' })
+  })
+
   it('keeps the previous five-minute TTL for text without ttl', async () => {
     const at = Date.now()
     await enqueueTextRequest(kv, 'one', request({ ttl: undefined }), at)
