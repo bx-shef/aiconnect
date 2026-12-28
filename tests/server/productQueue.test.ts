@@ -655,6 +655,8 @@ describe('durable product queue', () => {
     { mode: 'default removed', textCalls: 0, prefix: '' },
     { mode: 'text unauthorized', textCalls: 0, prefix: '' },
     { mode: 'text rate limited', textCalls: 1, prefix: '' },
+    { mode: 'text busy 503', textCalls: 1, prefix: '' },
+    { mode: 'text gateway timeout 504', textCalls: 1, prefix: '' },
     { mode: 'enriched callback retry', textCalls: 1, prefix: '[i][color=#828B95]Эмоции: радость[/color][/i]\n' }
   ])('retains ASR through a new emotion failure or callback retry: $mode', async ({ mode, textCalls, prefix }) => {
     vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://asr.example.test/v1')
@@ -683,6 +685,8 @@ describe('durable product queue', () => {
       if (url === 'https://asr.example.test/v1/audio/transcriptions') return Response.json({ text: transcript })
       if (url.includes('deepseek.com')) {
         if (mode === 'text rate limited') return new Response(null, { status: 429 })
+        if (mode === 'text busy 503') return Response.json({ error: { code: 'busy', message: 'synthetic-private' } }, { status: 503 })
+        if (mode === 'text gateway timeout 504') return Response.json({ error: { code: 'timeout', message: 'synthetic-private' } }, { status: 504 })
         return Response.json({ choices: [{ message: { content: '{"emotions":["радость"]}' }, finish_reason: 'stop' }] })
       }
       if (url === callback) {
@@ -703,7 +707,8 @@ describe('durable product queue', () => {
     expect(outbound.filter(url => url === media)).toHaveLength(1)
     expect(outbound.filter(url => url.includes('/audio/transcriptions'))).toHaveLength(1)
     expect(outbound.filter(url => url.includes('/chat/completions'))).toHaveLength(textCalls)
-    expect(outbound.some(url => url.includes('text.example.test'))).toBe(false)
+    expect(outbound.some(url => url.includes('text.example.test') || url.includes('/audio/emotions'))).toBe(false)
+    expect(JSON.stringify(callbacks)).not.toContain('synthetic-private')
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'delivered', outcome: 'success', callbackAttempts: 2, modelAttempts: 1 + textCalls, emotionStatus: prefix ? 'labeled' : 'fallback' })
   })
 
