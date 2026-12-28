@@ -6,6 +6,39 @@ export class SettingsError extends Error {
   }
 }
 
+export class UnsupportedJsonSchemaError extends SettingsError {
+  constructor(status: number) {
+    super(status, 'Provider does not support JSON Schema')
+  }
+}
+
+function rejectedSchema(body: unknown): boolean {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false
+  const value = body as Record<string, unknown>
+  // An error carrying usage or a completion is not safe to retry.
+  if (value.choices !== undefined && (!Array.isArray(value.choices) || value.choices.length > 0)) return false
+  if (value.usage !== undefined) {
+    if (!value.usage || typeof value.usage !== 'object' || Array.isArray(value.usage)) return false
+    const usage = value.usage as Record<string, unknown>
+    const tokenFields = ['total_tokens', 'prompt_tokens', 'completion_tokens', 'input_tokens', 'output_tokens']
+    if (usage.total_tokens !== 0 || Object.entries(usage).some(([key, value]) => !tokenFields.includes(key) || value !== 0)) return false
+  }
+  const error = value.error && typeof value.error === 'object' && !Array.isArray(value.error)
+    ? value.error as Record<string, unknown>
+    : {}
+  const code = typeof error.code === 'string' ? error.code : ''
+  const param = typeof error.param === 'string' ? error.param : ''
+  const message = [error.message, value.error, value.detail].find((item): item is string => typeof item === 'string') ?? ''
+  if (code === 'unsupported_response_format' || code === 'unsupported_json_schema') return true
+  if (['unsupported_value', 'unsupported_parameter', 'not_supported'].includes(code)
+    && /^response_format(?:\.|$)/i.test(param)) return true
+  return /(?:json[_ -]?schema|response[_ -]?format(?:\.type)?)["']?\s+(?:is\s+)?(?:not supported|unsupported|not implemented)\b/i.test(message)
+    || /(?:does not support|doesn't support)\s+(?:the\s+)?["']?json[_ -]?schema["']?(?:[.!]|\s*$)/i.test(message)
+    || /unsupported\s+response[_ -]?format(?:\.type)?(?:\s*[:=]\s*|\s+)["']?json[_ -]?schema["']?(?:[.!]|\s*$)/i.test(message)
+    || (!/json[_ -]?schema/i.test(message)
+      && /response[_ -]?format(?:\.type)?\s+(?:only supports|must be one of)\b[^.\r\n]{0,100}\bjson[_ -]?object\b/i.test(message))
+}
+
 /** Custom addresses are explicitly approved by the deployment operator, not by a tenant. */
 function apiBase(value: string): string {
   try {
@@ -99,6 +132,7 @@ export interface TextCompletion {
   messages: { role: string, content: string }[]
   maxTokens: number
   json: boolean
+  responseSchema?: Record<string, unknown>
 }
 
 /** A failed completion never exposes upstream response bodies or credentials. */
@@ -115,12 +149,22 @@ export async function completeTextModel(input: TextCompletion, send = fetch, onU
       model: input.model,
       messages: input.messages,
       ...options,
-      ...(input.json ? { response_format: { type: 'json_object' } } : {}),
+      ...(input.responseSchema
+        ? { response_format: { type: 'json_schema', json_schema: { name: 'answer', strict: true, schema: input.responseSchema } } }
+        : input.json ? { response_format: { type: 'json_object' } } : {}),
       stream: false
     })
   })
   if (!response.ok) {
-    await response.body?.cancel().catch(() => {})
+    if (input.responseSchema && (response.status === 400 || response.status === 422)) {
+      let unsupported = false
+      try {
+        unsupported = rejectedSchema(await readSmallJson(response))
+      } catch { /* Do not recover from an unrecognized or malformed error. */ }
+      if (unsupported) throw new UnsupportedJsonSchemaError(response.status)
+    } else {
+      await response.body?.cancel().catch(() => {})
+    }
     throw new SettingsError(response.status, `Provider HTTP ${response.status}`)
   }
   const body = await readSmallJson(response, 1024 * 1024) as { choices?: { message?: { content?: unknown }, finish_reason?: string }[], usage?: { total_tokens?: unknown } } | null

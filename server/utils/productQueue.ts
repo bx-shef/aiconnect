@@ -10,7 +10,7 @@ import { MISSING_USER_COMMAND_MESSAGE, SCENARIO_PROMPTS, scenarioPrompt, type Jo
 import { scenarioConstraints, SiteStructureError, validateScenarioResult } from './productScenarioResult'
 import { downloadAudio, downloadRecording, recognizeAudio, transcribeAudio, validateMediaUrl } from './productMedia'
 import { requireProductLicense } from './productLicense'
-import { emotionMessage, emotionPrompt } from './productEmotions'
+import { completeEmotionModel, emotionMessage, emotionPrompt } from './productEmotions'
 import { recordProductTrace } from './productTrace'
 import { prepareCallPack, callTrackFile, mergeCallTracks, validateCallPack, validateCallResults, type RecognizedCallTrack } from './productCall'
 
@@ -361,10 +361,16 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
                   const budget = Math.min(30_000, job.expiresAt - Date.now() - 11_000)
                   if (budget <= 0) throw new SettingsError(408, 'Emotion analysis deadline')
                   const signal = AbortSignal.timeout(budget)
-                  const result = await completeTextModel({
+                  const result = await completeEmotionModel({
                     kind: textModel.provider, baseUrl: textModel.baseUrl, key: textModel.key, model: textModel.model,
                     messages: masked, maxTokens: 128, json: true
-                  }, (url, init) => send(url, { ...init, signal }), (tokens) => { totalTokens = tokens })
+                  }, (url, init) => send(url, { ...init, signal }), (tokens) => { totalTokens = (totalTokens ?? 0) + tokens }, async () => {
+                    if (signal.aborted || job.expiresAt - Date.now() <= 11_000) return false
+                    const saved = await updateJob(kv, memberId, job.id, (item) => {
+                      item.modelAttempts++
+                    })
+                    return saved && !signal.aborted && job.expiresAt - Date.now() > 11_000
+                  })
                   const labeled = emotionMessage(answer, result, input.audio.language)
                   if (labeled !== answer) {
                     callback = { url: input.callbackUrl, body: { result: labeled } }

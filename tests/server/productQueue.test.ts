@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { changeProductSettings, getProductSettings } from '../../server/utils/productSettings'
 import { enqueueProductRequest, enqueueTextRequest, processTextJob, productJobSummary } from '../../server/utils/productQueue'
+import { emotionPrompt, emotionSchema } from '../../server/utils/productEmotions'
 import { productJobsKey, removePortal, saveInstall, type KeyValue } from '../../server/utils/tokenStore'
 
 const data = new Map<string, unknown>()
@@ -713,6 +714,85 @@ describe('durable product queue', () => {
     expect(outbound.some(url => url.includes('text.example.test') || url.includes('/audio/emotions'))).toBe(false)
     expect(JSON.stringify(callbacks)).not.toContain('synthetic-private')
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'delivered', outcome: 'success', callbackAttempts: 2, modelAttempts: 1 + textCalls, emotionStatus: prefix ? 'labeled' : 'fallback' })
+  })
+
+  it.each([
+    { mode: 'strict', expected: '[i][color=#828B95]Эмоции: радость[/color][/i]\n', calls: 1 },
+    { mode: 'fallback', expected: '[i][color=#828B95]Эмоции: радость[/color][/i]\n', calls: 2 },
+    { mode: 'fallback truncated', expected: '', calls: 2 },
+    { mode: 'strict truncated', expected: '', calls: 1 },
+    { mode: 'strict conflict', expected: '', calls: 1 },
+    { mode: 'strict false object list', expected: '', calls: 1 },
+    { mode: 'strict paid refusal', expected: '', calls: 1 }
+  ])('uses strict emotion JSON contract and preserves ASR: $mode', async ({ mode, expected, calls }) => {
+    const asr = 'https://asr.example.test/v1'
+    const text = 'https://schema.example.test/v1'
+    vi.stubEnv('AICONNECT_PROVIDER_URLS', text)
+    vi.stubEnv('AICONNECT_STAND_ASR_URL', asr)
+    const connected = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Local text', provider: 'custom', baseUrl: text, key: 'text-key' })
+    const textConfigured = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'Local text', model: 'fixture', connectionId: connected.connections.at(-1)!.id })
+    await changeProductSettings(kv, 'one', { action: 'setDefaultModel', id: textConfigured.models.at(-1)!.id })
+    const audio = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', baseUrl: asr, key: 'asr-key' })
+    await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'ASR', model: 'large-v3-turbo', connectionId: audio.connections.at(-1)!.id })
+    const media = 'https://cdn-ru.bitrix24.ru/voice'
+    const transcript = 'Спасибо за помощь. Мой телефон +375291234567.'
+    const requests: { body: Record<string, unknown>, signal?: AbortSignal | null }[] = []
+    const callbacks: unknown[] = []
+    let asrCalls = 0
+    const send = (async (url: string, init: RequestInit) => {
+      if (url === media) return new Response(Uint8Array.from([0x49, 0x44, 0x33, 0, 0]), { headers: { 'Content-Type': 'audio/mpeg' } })
+      if (url === asr + '/audio/transcriptions') {
+        asrCalls++
+        return Response.json({ text: transcript })
+      }
+      if (url === text + '/chat/completions') {
+        requests.push({ body: JSON.parse(String(init.body)), signal: init.signal })
+        if (mode.startsWith('fallback') && requests.length === 1) {
+          return Response.json({ error: { code: 'unsupported_response_format', message: 'schema unsupported' } }, { status: 400 })
+        }
+        if (mode === 'strict paid refusal') {
+          return Response.json({ usage: { total_tokens: 12 }, error: { code: 'unsupported_response_format' } }, { status: 400 })
+        }
+        const content = mode === 'strict conflict'
+          ? '{"emotions":["радость","спокойствие"]}'
+          : mode === 'strict false object list' ? '{"emotions":{"0":"радость"}}' : '{"emotions":["радость"]}'
+        return Response.json({ choices: [{ message: { content }, finish_reason: mode.endsWith('truncated') ? 'length' : 'stop' }], usage: { total_tokens: 40 } })
+      }
+      if (url === callback) {
+        callbacks.push(JSON.parse(String(init.body)))
+        return new Response(null, { status: 200 })
+      }
+      throw new Error('Unexpected destination')
+    }) as typeof fetch
+
+    await enqueueProductRequest(kv, 'one', request({
+      payload_provider: 'audio', prompt: { file: media, fileExtension: '' },
+      payload_markers: { type: 'audio/mpeg', detectEmotions: true }
+    }), 'audio')
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect(asrCalls).toBe(1)
+    expect(requests).toHaveLength(calls)
+    expect(requests[0]?.body).toMatchObject({
+      messages: [{ role: 'system', content: expect.stringContaining(emotionPrompt) }, { role: 'user' }],
+      response_format: { type: 'json_schema', json_schema: { name: 'answer', strict: true, schema: emotionSchema } }
+    })
+    expect(JSON.stringify(requests[0]?.body)).not.toContain('+375291234567')
+    if (calls === 2) {
+      expect(requests[1]?.body).toMatchObject({ response_format: { type: 'json_object' } })
+      const primaryMessages = requests[0]?.body.messages as { content: string }[]
+      const fallbackMessages = requests[1]?.body.messages as { content: string }[]
+      expect(fallbackMessages[0]?.content).toContain(primaryMessages[0]?.content)
+      expect(fallbackMessages[0]?.content).toContain(JSON.stringify(emotionSchema))
+      expect(fallbackMessages[1]).toEqual(primaryMessages[1])
+      expect(requests[1]?.signal).toBe(requests[0]?.signal)
+      expect(JSON.stringify(requests[1]?.body)).not.toContain('+375291234567')
+    }
+    expect(callbacks).toEqual([{ result: expected + transcript }])
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({
+      state: 'delivered', outcome: 'success', modelAttempts: calls + 1,
+      emotionStatus: expected ? 'labeled' : 'fallback', callbackAttempts: 1
+    })
   })
 
   it('keeps the previous five-minute TTL for text without ttl', async () => {
