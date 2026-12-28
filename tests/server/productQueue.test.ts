@@ -589,7 +589,7 @@ describe('durable product queue', () => {
     const transcript = 'Спасибо за помощь! Мой номер +375291234567'
     const body = request({
       payload_provider: 'audio', prompt: { file: media, fileExtension: '' },
-      payload_markers: { type: 'audio/mp4', language: 'Русский', detectEmotions: marker }
+      payload_markers: { type: 'video/mp4', language: 'Русский', detectEmotions: marker }
     })
     let modelCalls = 0
     let asrCalls = 0
@@ -599,7 +599,7 @@ describe('durable product queue', () => {
     const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
     const save = vi.spyOn(kv, 'setItem')
     const send = (async (url: string, init: RequestInit) => {
-      if (url === media) return new Response(Uint8Array.from([0, 0, 0, 8, 0x66, 0x74, 0x79, 0x70]), { headers: { 'Content-Type': 'audio/mp4' } })
+      if (url === media) return new Response(Uint8Array.from([0, 0, 0, 8, 0x66, 0x74, 0x79, 0x70]), { headers: { 'Content-Type': 'video/mp4' } })
       if (url === 'https://asr.example.test/v1/audio/transcriptions') {
         asrCalls++
         if (nearExpiry) date.mockReturnValue(time + 296_000)
