@@ -4,7 +4,7 @@ import { getPortal, productJobsKey, productSettingsKey, type KeyValue } from './
 import { withKeyLock } from './keyLock'
 import { checkCallbackUrl } from './spy'
 import { completeTextModel, redactProviderSecrets, SettingsError } from './productProvider'
-import { resolveAudioModel, resolveTextModel } from './productSettings'
+import { emotionMode, resolveAudioModel, resolveTextModel } from './productSettings'
 import { Shield } from './privacy/shield'
 import { MISSING_USER_COMMAND_MESSAGE, SCENARIO_PROMPTS, scenarioPrompt, type JobFailureReason, type ScenarioPrompt, type SiteStructureRejection, type TextScenario } from '#shared/productScenarios'
 import { scenarioConstraints, SiteStructureError, validateScenarioResult } from './productScenarioResult'
@@ -341,33 +341,35 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
               })) return
 
               try {
-                const textModel = await resolveTextModel(kv, memberId)
-                if (job.expiresAt - Date.now() <= 11_000) throw new SettingsError(408, 'Emotion analysis deadline')
-                const shield = textModel.privacyMask ? new Shield() : null
-                const transcript = Array.from(answer).slice(0, 6000).join('')
-                const messages = [
-                  { role: 'system', content: emotionPrompt },
-                  { role: 'user', content: transcript }
-                ]
-                const masked = shield ? shield.mask(messages) : messages
-                if (!await updateJob(kv, memberId, job.id, (item) => {
-                  item.modelAttempts++
-                  item.emotionModel = textModel.model
-                  item.privacyMask = textModel.privacyMask
-                  item.privacyCounts = shield?.stats()
-                })) return
+                if (await emotionMode(kv, memberId) === 'text') {
+                  const textModel = await resolveTextModel(kv, memberId)
+                  if (job.expiresAt - Date.now() <= 11_000) throw new SettingsError(408, 'Emotion analysis deadline')
+                  const shield = textModel.privacyMask ? new Shield() : null
+                  const transcript = Array.from(answer).slice(0, 6000).join('')
+                  const messages = [
+                    { role: 'system', content: emotionPrompt },
+                    { role: 'user', content: transcript }
+                  ]
+                  const masked = shield ? shield.mask(messages) : messages
+                  if (!await updateJob(kv, memberId, job.id, (item) => {
+                    item.modelAttempts++
+                    item.emotionModel = textModel.model
+                    item.privacyMask = textModel.privacyMask
+                    item.privacyCounts = shield?.stats()
+                  })) return
 
-                const budget = Math.min(30_000, job.expiresAt - Date.now() - 11_000)
-                if (budget <= 0) throw new SettingsError(408, 'Emotion analysis deadline')
-                const signal = AbortSignal.timeout(budget)
-                const result = await completeTextModel({
-                  kind: textModel.provider, baseUrl: textModel.baseUrl, key: textModel.key, model: textModel.model,
-                  messages: masked, maxTokens: 128, json: true
-                }, (url, init) => send(url, { ...init, signal }), (tokens) => { totalTokens = tokens })
-                const labeled = emotionMessage(answer, result, input.audio.language)
-                if (labeled !== answer) {
-                  callback = { url: input.callbackUrl, body: { result: labeled } }
-                  emotionLabeled = true
+                  const budget = Math.min(30_000, job.expiresAt - Date.now() - 11_000)
+                  if (budget <= 0) throw new SettingsError(408, 'Emotion analysis deadline')
+                  const signal = AbortSignal.timeout(budget)
+                  const result = await completeTextModel({
+                    kind: textModel.provider, baseUrl: textModel.baseUrl, key: textModel.key, model: textModel.model,
+                    messages: masked, maxTokens: 128, json: true
+                  }, (url, init) => send(url, { ...init, signal }), (tokens) => { totalTokens = tokens })
+                  const labeled = emotionMessage(answer, result, input.audio.language)
+                  if (labeled !== answer) {
+                    callback = { url: input.callbackUrl, body: { result: labeled } }
+                    emotionLabeled = true
+                  }
                 }
               } catch { /* ASR is already saved; analysis errors do not fail transcription. */ }
             }

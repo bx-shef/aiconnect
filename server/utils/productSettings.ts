@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { PROVIDER_PRESETS, modelCategory, type ConnectionView, type ModelView, type ModelTest, type ProductSettingsView, type ProviderKind } from '#shared/productSettings'
+import { PROVIDER_PRESETS, modelCategory, type ConnectionView, type ModelView, type ModelTest, type ProductSettingsView, type ProviderKind, type EmotionMode } from '#shared/productSettings'
 import { decryptSecret, encryptSecret } from './secretCrypto'
 import { getPortal, productSettingsKey, type KeyValue } from './tokenStore'
 import { withKeyLock } from './keyLock'
@@ -27,6 +27,7 @@ interface SettingsRecord {
   defaultAudioModelId?: string | null
   textRoutes?: TextRoutes
   privacyMask?: boolean
+  emotionMode?: EmotionMode
 }
 
 async function readSettings(kv: KeyValue, memberId: string): Promise<SettingsRecord> {
@@ -72,7 +73,8 @@ function view(record: SettingsRecord): ProductSettingsView {
     defaultTextModelId: record.defaultTextModelId,
     defaultAudioModelId: record.defaultAudioModelId ?? null,
     textRoutes: record.textRoutes ?? {},
-    privacyMask: record.privacyMask !== false
+    privacyMask: record.privacyMask !== false,
+    emotionMode: record.emotionMode ?? 'text'
   }
 }
 
@@ -113,6 +115,11 @@ export async function resolveAudioModel(kv: KeyValue, memberId: string) {
   const connection = find(record.connections, model.connectionId, 'Подключение')
   if (connection.provider !== 'standAsr') throw new SettingsError(409, 'Выберите модель распознавания речи.')
   return { model: model.model, baseUrl: resolveConnectionUrl(connection), key: decryptSecret(connection.keyEnc) }
+}
+
+export async function emotionMode(kv: KeyValue, memberId: string): Promise<EmotionMode> {
+  await ensureInstalled(kv, memberId)
+  return (await readSettings(kv, memberId)).emotionMode ?? 'text'
 }
 
 function text(value: unknown, label: string, max: number, optional = false): string {
@@ -219,6 +226,10 @@ export async function changeProductSettings(kv: KeyValue, memberId: string, raw:
       case 'setPrivacyMask':
         if (typeof body.enabled !== 'boolean') throw new SettingsError(400, 'Укажите состояние защиты личных данных.')
         record.privacyMask = body.enabled
+        break
+      case 'setEmotionMode':
+        if (body.mode !== 'off' && body.mode !== 'text') throw new SettingsError(400, 'Укажите режим эмоций.')
+        record.emotionMode = body.mode
         break
       case 'saveConnection':
         saveConnection(record, body)

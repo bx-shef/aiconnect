@@ -572,6 +572,8 @@ describe('durable product queue', () => {
   it.each([
     { marker: true, response: '{"emotions":["радость","благодарность","радость","[b]","злость","тревога"]}', prefix: '[i][color=#828B95]Эмоции: радость, благодарность, злость[/color][/i]\n' },
     { marker: true, response: '{"emotions":["злость"]}', prefix: '[i][color=#828B95]Эмоции: злость[/color][/i]\n' },
+    { marker: true, response: '{"emotions":["радость","злость","грусть","спокойствие"]}', prefix: '' },
+    { marker: true, response: '{"emotions":["радость"]}', prefix: '', off: true },
     { marker: true, response: '{"emotions":["[b]"]}', prefix: '' },
     { marker: true, response: 'not JSON', prefix: '' },
     { marker: true, response: null, prefix: '' },
@@ -581,10 +583,11 @@ describe('durable product queue', () => {
     { marker: 'true', response: null, prefix: '' },
     { marker: false, response: null, prefix: '' },
     { marker: undefined, response: null, prefix: '' }
-  ])('adds only permitted emotion labels on explicit opt-in (%j)', async ({ marker, response, prefix, timeout, nearExpiry, interrupted }) => {
+  ])('adds only permitted emotion labels on explicit opt-in (%j)', async ({ marker, response, prefix, timeout, nearExpiry, interrupted, off }) => {
     vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://asr.example.test/v1')
     const configured = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', baseUrl: 'https://asr.example.test/v1', key: 'asr-key' })
     await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'ASR', model: 'large-v3-turbo', connectionId: configured.connections[1]!.id })
+    if (off) await changeProductSettings(kv, 'one', { action: 'setEmotionMode', mode: 'off' })
     const media = 'https://cdn-ru.bitrix24.ru/private/voice.mp4'
     const transcript = 'Спасибо за помощь! Мой номер +375291234567'
     const body = request({
@@ -637,10 +640,10 @@ describe('durable product queue', () => {
       await processTextJob(kv, 'one', send, Date.now() + 1000)
       expect(asrCalls).toBe(1)
       expect(callbackCalls).toBe(1)
-      expect(modelCalls).toBe(marker === true && !nearExpiry ? 1 : 0)
+      expect(modelCalls).toBe(marker === true && !nearExpiry && !off ? 1 : 0)
       expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({
         state: 'delivered', outcome: 'success', model: 'large-v3-turbo',
-        modelAttempts: marker === true && !nearExpiry ? 2 : 1,
+        modelAttempts: marker === true && !nearExpiry && !off ? 2 : 1,
         emotionStatus: marker === true ? prefix ? 'labeled' : 'fallback' : undefined,
         callbackAttempts: 1
       })

@@ -31,6 +31,15 @@ async function configure() {
 }
 
 describe('tenant product settings', () => {
+  it('supports explicit transcription-only mode per tenant without acoustic settings', async () => {
+    expect((await getProductSettings(kv, 'one')).emotionMode).toBe('text')
+    expect((await changeProductSettings(kv, 'one', { action: 'setEmotionMode', mode: 'off' })).emotionMode).toBe('off')
+    expect((await getProductSettings(kv, 'two')).emotionMode).toBe('text')
+    await expect(changeProductSettings(kv, 'one', { action: 'setEmotionMode', mode: 'ser' })).rejects.toMatchObject({ status: 400 })
+    expect((await getProductSettings(kv, 'one')).emotionMode).toBe('off')
+    expect((await changeProductSettings(kv, 'one', { action: 'setEmotionMode', mode: 'text' })).emotionMode).toBe('text')
+  })
+
   it('persists encrypted keys and isolates tenants', async () => {
     const { connection, model } = await configure()
     const own = await getProductSettings(kv, 'one')
