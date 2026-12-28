@@ -569,6 +569,73 @@ describe('durable product queue', () => {
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ category: 'audio', model: 'large-v3-turbo', state: 'delivered', modelAttempts: 1 })
   })
 
+  it.each([
+    { marker: true, response: '{"emotions":["радость","благодарность","радость","[b]","злость","тревога"]}', prefix: '[i][color=#828B95]Эмоции: радость, благодарность, злость[/color][/i]\n' },
+    { marker: true, response: '{"emotions":["злость"]}', prefix: '[i][color=#828B95]Эмоции: злость[/color][/i]\n' },
+    { marker: true, response: '{"emotions":["[b]"]}', prefix: '' },
+    { marker: true, response: 'not JSON', prefix: '' },
+    { marker: true, response: null, prefix: '' },
+    { marker: true, response: null, prefix: '', timeout: true },
+    { marker: true, response: null, prefix: '', nearExpiry: true },
+    { marker: 'true', response: null, prefix: '' },
+    { marker: false, response: null, prefix: '' },
+    { marker: undefined, response: null, prefix: '' }
+  ])('adds only permitted emotion labels on explicit opt-in (%j)', async ({ marker, response, prefix, timeout, nearExpiry }) => {
+    vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://asr.example.test/v1')
+    const configured = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', baseUrl: 'https://asr.example.test/v1', key: 'asr-key' })
+    await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'ASR', model: 'large-v3-turbo', connectionId: configured.connections[1]!.id })
+    const media = 'https://cdn-ru.bitrix24.ru/private/voice.mp4'
+    const transcript = 'Спасибо за помощь! Мой номер +375291234567'
+    const body = request({
+      payload_provider: 'audio', prompt: { file: media, fileExtension: '' },
+      payload_markers: { type: 'audio/mp4', language: 'Русский', detectEmotions: marker }
+    })
+    let modelCalls = 0
+    let asrCalls = 0
+    let callbackCalls = 0
+    const time = Date.now()
+    const date = vi.spyOn(Date, 'now').mockReturnValue(time)
+    const send = (async (url: string, init: RequestInit) => {
+      if (url === media) return new Response(Uint8Array.from([0, 0, 0, 8, 0x66, 0x74, 0x79, 0x70]), { headers: { 'Content-Type': 'audio/mp4' } })
+      if (url === 'https://asr.example.test/v1/audio/transcriptions') {
+        asrCalls++
+        if (nearExpiry) date.mockReturnValue(time + 296_000)
+        return Response.json({ text: transcript })
+      }
+      if (url.includes('deepseek.com')) {
+        modelCalls++
+        expect(String(init.body)).not.toContain('+375291234567')
+        expect(String(init.body)).not.toContain(media)
+        expect(String(init.body)).toContain('Спасибо за помощь')
+        expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ state: 'callback', outcome: 'success', emotionStatus: 'fallback' })
+        if (timeout) throw new DOMException('timeout', 'TimeoutError')
+        if (response === null) return new Response(null, { status: 503 })
+        return Response.json({ choices: [{ message: { content: response }, finish_reason: 'stop' }], usage: { total_tokens: 18 } })
+      }
+      expect(url).toBe(callback)
+      callbackCalls++
+      expect(JSON.parse(String(init.body))).toEqual({ result: prefix + transcript })
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    try {
+      await enqueueProductRequest(kv, 'one', body, 'audio')
+      await processTextJob(kv, 'one', send)
+      if (nearExpiry) expect(callbackCalls).toBe(1)
+      await processTextJob(kv, 'one', send, Date.now() + 1000)
+      expect(asrCalls).toBe(1)
+      expect(callbackCalls).toBe(1)
+      expect(modelCalls).toBe(marker === true && !nearExpiry ? 1 : 0)
+      expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({
+        state: 'delivered', outcome: 'success', model: 'large-v3-turbo',
+        modelAttempts: marker === true && !nearExpiry ? 2 : 1,
+        emotionStatus: marker === true ? prefix ? 'labeled' : 'fallback' : undefined,
+        callbackAttempts: 1
+      })
+    } finally {
+      date.mockRestore()
+    }
+  })
+
   it('keeps the previous five-minute TTL for text without ttl', async () => {
     const at = Date.now()
     await enqueueTextRequest(kv, 'one', request({ ttl: undefined }), at)
@@ -593,10 +660,10 @@ describe('durable product queue', () => {
     }) as typeof fetch
     await enqueueProductRequest(kv, 'one', JSON.stringify({
       payload_provider: 'audio', prompt: { file: media, fields: { type: 'audio/mp4' } },
-      callbackUrl: callback, errorCallbackUrl: errorCallback
+      payload_markers: { detectEmotions: true }, callbackUrl: callback, errorCallbackUrl: errorCallback
     }), 'call')
     await processTextJob(kv, 'one', send)
     await processTextJob(kv, 'one', send, Date.now() + 1000)
-    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ category: 'call', trackCount: 1, state: 'delivered' })
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ category: 'call', trackCount: 1, state: 'delivered', modelAttempts: 1, emotionModel: undefined })
   })
 })

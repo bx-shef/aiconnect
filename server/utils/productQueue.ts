@@ -10,6 +10,7 @@ import { MISSING_USER_COMMAND_MESSAGE, SCENARIO_PROMPTS, scenarioPrompt, type Jo
 import { scenarioConstraints, SiteStructureError, validateScenarioResult } from './productScenarioResult'
 import { downloadAudio, downloadRecording, recognizeAudio, transcribeAudio, validateMediaUrl } from './productMedia'
 import { requireProductLicense } from './productLicense'
+import { emotionMessage, emotionPrompt } from './productEmotions'
 import { recordProductTrace } from './productTrace'
 import { prepareCallPack, callTrackFile, mergeCallTracks, validateCallPack, validateCallResults, type RecognizedCallTrack } from './productCall'
 
@@ -27,7 +28,7 @@ interface RequestInput {
   promptCode?: ScenarioPrompt
   constraints?: ReturnType<typeof scenarioConstraints>
   missingUserCommand?: boolean
-  audio?: { url: string, extension: string, mime: string, language: string }
+  audio?: { url: string, extension: string, mime: string, language: string, detectEmotions?: boolean }
 }
 
 interface CallbackInput {
@@ -53,6 +54,8 @@ interface Job {
   category?: 'text' | 'audio' | 'call'
   trackCount?: number
   trackFallback?: boolean
+  emotionModel?: string
+  emotionStatus?: 'fallback' | 'labeled'
   finishedAt?: number
   totalTokens?: number
   privacyMask?: boolean
@@ -129,8 +132,9 @@ function readRequest(raw: string, domain: string, category: 'text' | 'audio' | '
         audio: {
           url: validateMediaUrl(prompt.file, domain),
           extension: typeof prompt.fileExtension === 'string' ? prompt.fileExtension : '',
-          mime: typeof fields.type === 'string' ? fields.type : '',
-          language: typeof markers.language === 'string' ? markers.language : ''
+          mime: typeof fields.type === 'string' ? fields.type : typeof markers.type === 'string' ? markers.type : '',
+          language: typeof markers.language === 'string' ? markers.language : '',
+          detectEmotions: category === 'audio' && markers.detectEmotions === true
         }
       },
       ttl: duration
@@ -217,6 +221,7 @@ export async function productJobSummary(kv: KeyValue, memberId: string) {
     id: job.id, state: job.state, createdAt: job.createdAt, model: job.model,
     modelAttempts: job.modelAttempts, callbackAttempts: job.callbackAttempts, status: job.status,
     outcome: job.outcome, scenario: job.scenario, category: job.category ?? 'text', trackCount: job.trackCount, trackFallback: job.trackFallback, finishedAt: job.finishedAt, totalTokens: job.totalTokens,
+    emotionModel: job.emotionModel, emotionStatus: job.emotionStatus,
     privacyMask: job.privacyMask, privacyCounts: job.privacyCounts, failureReason: job.failureReason, promptCode: job.promptCode,
     siteStructureRejections: job.siteStructureRejections, siteNavigationNormalized: job.siteNavigationNormalized
   }))
@@ -278,6 +283,7 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
       }
       let callback = failure(input)
       let totalTokens: number | undefined
+      let emotionLabeled = false
       let failureReason: JobFailureReason | undefined
       const siteStructureRejections: SiteStructureRejection[] = []
       try {
@@ -327,6 +333,43 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
             callback = failure(input, true)
             const answer = await transcribeAudio(model.baseUrl, model.key, model.model, file, input.audio.language, send, job.expiresAt)
             callback = { url: input.callbackUrl, body: { result: answer } }
+            if (job.category === 'audio' && input.audio.detectEmotions === true) {
+              // Persist the paid ASR result first. An interruption during analysis still delivers it.
+              if (!await updateJob(kv, memberId, job.id, (item) => {
+                item.emotionStatus = 'fallback'
+                prepareCallback(item, callback)
+              })) return
+
+              try {
+                const textModel = await resolveTextModel(kv, memberId)
+                const budget = Math.min(30_000, job.expiresAt - Date.now() - 5000)
+                if (budget <= 0) throw new SettingsError(408, 'Emotion analysis deadline')
+                const shield = textModel.privacyMask ? new Shield() : null
+                const transcript = Array.from(answer).slice(0, 6000).join('')
+                const messages = [
+                  { role: 'system', content: emotionPrompt },
+                  { role: 'user', content: transcript }
+                ]
+                const masked = shield ? shield.mask(messages) : messages
+                if (!await updateJob(kv, memberId, job.id, (item) => {
+                  item.modelAttempts++
+                  item.emotionModel = textModel.model
+                  item.privacyMask = textModel.privacyMask
+                  item.privacyCounts = shield?.stats()
+                })) return
+
+                const signal = AbortSignal.timeout(budget)
+                const result = await completeTextModel({
+                  kind: textModel.provider, baseUrl: textModel.baseUrl, key: textModel.key, model: textModel.model,
+                  messages: masked, maxTokens: 128, json: true
+                }, (url, init) => send(url, { ...init, signal }), (tokens) => { totalTokens = tokens })
+                const labeled = emotionMessage(answer, result, input.audio.language)
+                if (labeled !== answer) {
+                  callback = { url: input.callbackUrl, body: { result: labeled } }
+                  emotionLabeled = true
+                }
+              } catch { /* ASR is already saved; analysis errors do not fail transcription. */ }
+            }
           }
         } else {
           const model = await resolveTextModel(kv, memberId, job.scenario)
@@ -377,36 +420,43 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
           return
         }
       }
-      await updateJob(kv, memberId, job.id, (item) => {
+      const saved = await updateJob(kv, memberId, job.id, (item) => {
         if (totalTokens !== undefined) item.totalTokens = totalTokens
+        if (emotionLabeled) item.emotionStatus = 'labeled'
         if (failureReason) item.failureReason = failureReason
         if (siteStructureRejections.length) item.siteStructureRejections = siteStructureRejections
         prepareCallback(item, callback)
       })
+      if (saved && job.category === 'audio' && input.audio?.detectEmotions === true && 'result' in callback.body) {
+        await deliverCallback(kv, memberId, job.id, portal.domain, callback, send, Date.now())
+      }
       return
     }
 
-    const callback = open<CallbackInput>(job.payload!)
-    let status = 0
-    try {
-      const url = validCallback(callback.url, portal.domain)
-      const response = await send(url, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(callback.body)
-      })
-      status = response.status
-      await response.body?.cancel().catch(() => {})
-    } catch { /* retryable network failure */ }
-    await updateJob(kv, memberId, job.id, (item) => {
-      item.callbackAttempts++
-      item.status = status
-      if (status >= 200 && status < 300) item.state = 'delivered'
-      else if (item.callbackAttempts >= 3 || (status >= 400 && status < 500 && status !== 429)) item.state = 'failed'
-      else item.nextAt = now + 5000 * item.callbackAttempts
-      if (terminal(item)) {
-        item.finishedAt = Date.now()
-        delete item.payload
-      }
+    await deliverCallback(kv, memberId, job.id, portal.domain, open<CallbackInput>(job.payload!), send, now)
+  })
+}
+
+async function deliverCallback(kv: KeyValue, memberId: string, id: string, domain: string, callback: CallbackInput, send: typeof fetch, now: number): Promise<void> {
+  let status = 0
+  try {
+    const url = validCallback(callback.url, domain)
+    const response = await send(url, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(callback.body)
     })
+    status = response.status
+    await response.body?.cancel().catch(() => {})
+  } catch { /* retryable network failure */ }
+  await updateJob(kv, memberId, id, (item) => {
+    item.callbackAttempts++
+    item.status = status
+    if (status >= 200 && status < 300) item.state = 'delivered'
+    else if (item.callbackAttempts >= 3 || (status >= 400 && status < 500 && status !== 429)) item.state = 'failed'
+    else item.nextAt = now + 5000 * item.callbackAttempts
+    if (terminal(item)) {
+      item.finishedAt = Date.now()
+      delete item.payload
+    }
   })
 }

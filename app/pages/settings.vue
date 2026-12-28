@@ -22,6 +22,8 @@ interface ProductJobSummary {
   category?: 'text' | 'audio' | 'call'
   trackCount?: number
   trackFallback?: boolean
+  emotionModel?: string
+  emotionStatus?: 'fallback' | 'labeled'
   finishedAt?: number
   totalTokens?: number
   privacyMask?: boolean
@@ -1008,7 +1010,7 @@ onMounted(async () => {
                 </SettingsCard>
                 <SettingsCard
                   title="Распознавание речи"
-                  hint="Распознавание отправляет аудиофайл на настроенный сервер. Классификация эмоций пока недоступна."
+                  hint="Распознавание отправляет аудиофайл на настроенный сервер. Если Битрикс24 запрашивает эмоции, текстовая модель оценивает их по расшифровке."
                 >
                   <p class="py-2 text-sm">
                     {{ audioAvailable ? registrationLabels[audioRegistrationState] : 'Сервер распознавания не настроен.' }}
@@ -1479,6 +1481,9 @@ onMounted(async () => {
                                   <dt>Код сценария</dt><dd>{{ job.promptCode }}</dd>
                                 </div>
                                 <div><dt>Попытки обработки</dt><dd>{{ job.modelAttempts }}</dd></div>
+                                <div v-if="job.emotionStatus">
+                                  <dt>Анализ эмоций</dt><dd>{{ job.emotionStatus === 'labeled' ? 'Подпись добавлена' : 'Без подписи' }}{{ job.emotionModel ? ' · ' + job.emotionModel : '' }}</dd>
+                                </div>
                                 <div><dt>Попытки доставки</dt><dd>{{ job.callbackAttempts }}</dd></div>
                                 <div><dt>Длительность</dt><dd>{{ job.finishedAt ? Math.max(0, (job.finishedAt - job.createdAt) / 1000).toFixed(1) + ' с' : '—' }}</dd></div>
                                 <div><dt>HTTP доставки</dt><dd>{{ job.status ?? '—' }}</dd></div>
