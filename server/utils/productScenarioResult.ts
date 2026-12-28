@@ -35,8 +35,6 @@ export class SiteStructureError extends SettingsError {
   constructor(readonly violation: SiteStructureViolation) {
     super(502, 'Invalid scenario result')
   }
-
-
 }
 
 function validateSiteStructure(value: JsonObject, constraints?: ResultConstraints): void {
