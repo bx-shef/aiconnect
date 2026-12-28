@@ -572,6 +572,7 @@ describe('durable product queue', () => {
   it.each([
     { marker: true, response: '{"emotions":["радость","благодарность","радость","[b]","злость","тревога"]}', prefix: '[i][color=#828B95]Эмоции: радость, благодарность, злость[/color][/i]\n' },
     { marker: true, response: '{"emotions":["злость"]}', prefix: '[i][color=#828B95]Эмоции: злость[/color][/i]\n' },
+    { marker: true, response: '{"emotions":["радость","злость","грусть","спокойствие"]}', prefix: '' },
     { marker: true, response: '{"emotions":["[b]"]}', prefix: '' },
     { marker: true, response: 'not JSON', prefix: '' },
     { marker: true, response: null, prefix: '' },
