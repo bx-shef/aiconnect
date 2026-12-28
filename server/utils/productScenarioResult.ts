@@ -9,7 +9,7 @@ const strings = (value: unknown): value is string[] => Array.isArray(value) && v
 const nullableString = (value: unknown) => value === null || string(value)
 
 const MODERATION_CATEGORIES = new Set(['none', 'csam', 'terrorism', 'drugs', 'weapons', 'fraud_malware', 'human_trafficking', 'forgery', 'gambling', 'war_politics', 'escort', 'alcohol_tobacco', 'medical', 'finance_crypto', 'adult', 'impersonation'])
-// Only plausible block counts can become metadata or be quoted in correction prompts.
+// Only plausible block counts can become validation metadata.
 const MAX_SITE_BLOCK_BOUND = 100
 
 interface ResultConstraints {
@@ -36,16 +36,7 @@ export class SiteStructureError extends SettingsError {
     super(502, 'Invalid scenario result')
   }
 
-  get correction(): string {
-    const issue = this.violation
-    switch (issue.kind) {
-      case 'root': return 'Return exactly one object with a nonempty blocks array and no other keys.'
-      case 'blockShape': return `Block ${issue.block} must be an object with exactly these keys: ${SITE_BLOCK_TEXT_FIELDS.join(', ')}, images_count.`
-      case 'field': return `In block ${issue.block}, return ${issue.field} as ${issue.field === 'images_count' ? 'a nonnegative integer' : 'a nonempty string'}.`
-      case 'blockCount': return `Choose a block count from ${issue.min} to ${issue.max} inclusive before writing the blocks. The previous result had ${issue.actual}. Return exactly the count you choose.`
-      case 'navigation': return `The navigation_title of block ${issue.block} was not found in order. After writing all blocks, copy every subsequent navigation_title verbatim into the first block’s content as an ordered menu list, including the final block (even a footer or contact section). Do not omit, shorten, translate or reorder any title.`
-    }
-  }
+
 }
 
 function validateSiteStructure(value: JsonObject, constraints?: ResultConstraints): void {
@@ -78,69 +69,6 @@ function validateSiteStructure(value: JsonObject, constraints?: ResultConstraint
       cursor = index + title.length
     }
   }
-}
-
-export function siteStructureInstructions(code: ScenarioPrompt | undefined, constraints?: ResultConstraints): string {
-  if (code !== 'landing_ai_site_structure' || !constraints) return ''
-  const range = safeSiteBlockRange(constraints.siteBlockRange)
-  const checks = [
-    range ? `Count the actual blocks before returning JSON, including the first menu block and the last block. The blocks array must contain ${range[0]} to ${range[1]} entries inclusive.` : '',
-    constraints.siteNavigationOrder ? 'Copy each following block’s navigation_title into the first block’s content, in the same order. Write the menu list after all other blocks have been planned. Include the final block, even if it is a footer or contact section. Copy titles verbatim, without shortening or translating them. Verify there is one menu item for each subsequent block before returning JSON.' : ''
-  ].filter(Boolean)
-  return checks.length ? `\n\nFinal contract checks:\n${checks.join('\n')}` : ''
-}
-
-/** The cloud prompt introduces all input tasks as completed, even when the measured completion count is zero. */
-export function flowRecommendationInstructions(code: ScenarioPrompt | undefined): string {
-  if (code !== 'flows_recommendations') return ''
-  return '\n\nFinal factual checks for this flow:\n'
-    + 'Use the actual INPUT JSON for all factual claims about observed tasks and outcomes. Use the supplied flow settings as context for recommendations. The examples and the introductory description are not facts about this flow. '
-    + 'tasks_by_date.count and avg_daily_tasks_count count created tasks, including unfinished tasks; do not describe them as completed. '
-    + 'completed_on_time_tasks_count is the actual number completed on time. A team_efficiency_percentage of 100 or a total_overdue_tasks_count of 0 does not establish that any task has been completed. '
-    + 'If completed_on_time_tasks_count is zero, explicitly say that no tasks have yet been recorded as completed on time. '
-    + 'Zero average completion time or comments without completed-task observations means there is no supporting measurement; do not claim instant completion, speed, or productivity from it. '
-    + 'Do not infer completed tasks, employee productivity, or causal conclusions from missing distributions. Keep the requested language and JSON schema.'
-}
-
-/** The cloud product-card template asks for selling points even when CONTEXT contains only the name. */
-export function productDescriptionPrompt(provider: unknown, code: unknown, prompt: string, format: unknown): string {
-  if (provider !== 'prompt' || code !== 'selling_seo_product_description') return prompt
-  const rules = 'Write a concise factual product or service description using exclusively the supplied CONTEXT. '
-    + 'Do not invent or infer features, dimensions, materials, quality, reliability, performance, purpose, benefits, certifications, price, warranty, availability, or superiority. '
-    + 'When the CONTEXT consists only of a product name and a few attributes, repeat those facts faithfully in one short sentence. '
-    + 'For sparse data, you may add a neutral invitation to request specifications; do not add any other product claim. '
-    + 'If there is no usable product information, ask for it. Return only the description, in the requested language and format.'
-  // The measured open cloud template ends with a dedicated CONTEXT section. Retain the entire section,
-  // but remove the competing demand for selling points. Unknown template versions remain intact.
-  const header = /^You are a SEO-expert with marketing expertise\. Write in (Русский|English)\.\r?\n/.exec(prompt)
-  const context = /^CONTEXT:[ \t]*\r?\n/m.exec(prompt)
-  const knownTemplate = header && context
-    && prompt.includes('Explore the given CONTEXT about product.')
-    && prompt.includes('Return only text with resulted product/service description.')
-  if (!knownTemplate || !['default', 'text', 'html'].includes(String(format))) return `${prompt}\n\nFinal factual checks:\n${rules}`
-  const output = format === 'html' ? 'Return the description as simple HTML without Markdown fences.' : 'Return only plain text.'
-  return `${rules}\nWrite in ${header[1]}. ${output}\n\nCONTEXT:\n${prompt.slice(context.index + context[0].length)}`
-}
-
-/** The editor inserts the answer as replacement text, so correction commentary would become content. */
-export function correctionOutputInstructions(provider: unknown, code: unknown): string {
-  if (provider !== 'prompt' || code !== 'correct_mistakes') return ''
-  return '\n\nFinal editor output requirements: When changes are needed, return only the corrected TEXT, preserving its language, meaning, and original formatting. '
-    + 'Do not prepend or append an introduction, summary, change log, translation, explanations, labels, or Markdown code fences. '
-    + 'On a retry, do not reproduce commentary from a previous answer. If there are no errors, follow the original no-error instruction.'
-}
-
-/** Repair only the derived navigation list, after every other site structure check has passed. */
-export function repairSiteNavigation(answer: string, constraints?: ResultConstraints): string | undefined {
-  const parsed = JSON.parse(answer) as { blocks: JsonObject[] }
-  const [menu, ...blocks] = parsed.blocks
-  const titles = blocks.map(block => String(block.navigation_title))
-  // A multiline or control-bearing title cannot be copied into a one-title-per-line list safely.
-  if (titles.some(title => /[\p{Cc}\u2028\u2029]/u.test(title))) return undefined
-  const orderedMenu = titles.map(title => `- ${title}`).join('\n')
-  // Keep model-authored content for logo, CTA etc. The derived list is authoritative for links.
-  menu!.content = `Navigation menu links (use exactly these labels in this order):\n${orderedMenu}\n\nAdditional block content (use the menu list above for navigation links):\n${String(menu!.content)}`
-  return validateScenarioResult('landing_ai_site_structure', JSON.stringify(parsed), constraints)
 }
 
 function decoded(value: unknown): unknown {
