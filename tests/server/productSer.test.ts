@@ -56,6 +56,7 @@ describe('SER v1 opt-in configuration', () => {
     expect(JSON.stringify(records.get(productSettingsKey('one')))).not.toContain(base)
     expect(JSON.stringify(records.get(productSettingsKey('one')))).not.toContain(key)
     await expect(changeProductSettings(kv, 'one', { action: 'setEmotionMode', mode: 'ser' })).rejects.toMatchObject({ status: 409 })
+    expect((await changeProductSettings(kv, 'one', { action: 'setEmotionMode', mode: 'off' })).ser).toMatchObject({ mode: 'off', available: false })
   })
 
   it('requires a dedicated exact HTTPS allowlist', async () => {
@@ -80,6 +81,7 @@ interface Case {
   expectedSer?: number
   labeled?: boolean
   disable?: boolean
+  off?: boolean
   removed?: boolean
   replaced?: boolean
   revoke?: boolean
@@ -116,6 +118,7 @@ const cases: Case[] = [
   { name: 'malformed result', response: 'not-json-private' },
   { name: 'oversized response', response: { ...sample, padding: 'x'.repeat(65_536) } },
   { name: 'false marker', marker: false, expectedSer: 0 },
+  { name: 'explicit off with true marker', off: true, expectedSer: 0 },
   { name: 'string marker', marker: 'true', expectedSer: 0 },
   { name: 'missing marker', withoutMarker: true, expectedSer: 0 },
   { name: 'call with marker', call: true, expectedSer: 0 },
@@ -132,6 +135,7 @@ describe('SER v1 queue and native callback format (mocked transport)', () => {
     vi.stubEnv('AICONNECT_SER_ENABLED', '1')
     await configureSer()
     if (test.disable) vi.stubEnv('AICONNECT_SER_ENABLED', '')
+    if (test.off) await changeProductSettings(kv, 'one', { action: 'setEmotionMode', mode: 'off' })
     if (test.removed) await changeProductSettings(kv, 'one', { action: 'deleteSerProvider' })
     if (test.replaced) await changeProductSettings(kv, 'one', { action: 'saveSerProvider', baseUrl: base, key, model })
     if (test.revoke) vi.stubEnv('AICONNECT_SER_URLS', '')

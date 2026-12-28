@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { PROVIDER_PRESETS, modelCategory, type ConnectionView, type ModelView, type ModelTest, type ProductSettingsView, type ProviderKind } from '#shared/productSettings'
+import { PROVIDER_PRESETS, modelCategory, type ConnectionView, type ModelView, type ModelTest, type ProductSettingsView, type ProviderKind, type EmotionMode } from '#shared/productSettings'
 import { decryptSecret, encryptSecret } from './secretCrypto'
 import { getPortal, productSettingsKey, type KeyValue } from './tokenStore'
 import { withKeyLock } from './keyLock'
@@ -28,7 +28,7 @@ interface SettingsRecord {
   defaultAudioModelId?: string | null
   textRoutes?: TextRoutes
   privacyMask?: boolean
-  emotionMode?: 'text' | 'ser'
+  emotionMode?: EmotionMode
   serProvider?: { baseUrlEnc: string, keyEnc: string, model: string, assigned: boolean }
 }
 
@@ -119,7 +119,7 @@ export async function resolveAudioModel(kv: KeyValue, memberId: string) {
   return { model: model.model, baseUrl: resolveConnectionUrl(connection), key: decryptSecret(connection.keyEnc) }
 }
 
-export async function emotionMode(kv: KeyValue, memberId: string): Promise<'text' | 'ser'> {
+export async function emotionMode(kv: KeyValue, memberId: string): Promise<EmotionMode> {
   await ensureInstalled(kv, memberId)
   return (await readSettings(kv, memberId)).emotionMode ?? 'text'
 }
@@ -252,7 +252,7 @@ export async function changeProductSettings(kv: KeyValue, memberId: string, raw:
         break
       }
       case 'setEmotionMode':
-        if (body.mode !== 'text' && body.mode !== 'ser') throw new SettingsError(400, 'Укажите режим эмоций.')
+        if (body.mode !== 'off' && body.mode !== 'text' && body.mode !== 'ser') throw new SettingsError(400, 'Укажите режим эмоций.')
         if (body.mode === 'ser' && (!serAvailable() || !record.serProvider)) {
           throw new SettingsError(409, 'Акустический анализ эмоций недоступен.')
         }
