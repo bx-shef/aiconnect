@@ -23,8 +23,12 @@ export const emotionPrompt = 'Определи эмоции говорящего
 /** Keep the original text intact; only fixed vocabulary can enter the Bitrix24 BBCode prefix. */
 export function emotionMessage(transcript: string, result: string, language: string): string {
   const value = JSON.parse(result) as { emotions?: unknown }
-  if (!Array.isArray(value?.emotions)) return transcript
-  const selected = [...new Set(value.emotions.filter((item): item is Emotion =>
+  return formatEmotionMessage(transcript, value?.emotions, language)
+}
+
+export function formatEmotionMessage(transcript: string, labels: unknown, language: string): string {
+  if (!Array.isArray(labels)) return transcript
+  const selected = [...new Set(labels.filter((item): item is Emotion =>
     typeof item === 'string' && Object.hasOwn(emotions, item)))].slice(0, 3)
   if (!selected.length) return transcript
 

@@ -4,13 +4,14 @@ import { getPortal, productJobsKey, productSettingsKey, type KeyValue } from './
 import { withKeyLock } from './keyLock'
 import { checkCallbackUrl } from './spy'
 import { completeTextModel, redactProviderSecrets, SettingsError } from './productProvider'
-import { resolveAudioModel, resolveTextModel } from './productSettings'
+import { emotionMode, resolveAudioModel, resolveSerProvider, resolveTextModel } from './productSettings'
 import { Shield } from './privacy/shield'
 import { MISSING_USER_COMMAND_MESSAGE, SCENARIO_PROMPTS, scenarioPrompt, type JobFailureReason, type ScenarioPrompt, type SiteStructureRejection, type TextScenario } from '#shared/productScenarios'
 import { scenarioConstraints, SiteStructureError, validateScenarioResult } from './productScenarioResult'
-import { downloadAudio, downloadRecording, recognizeAudio, transcribeAudio, validateMediaUrl } from './productMedia'
+import { downloadAudio, downloadRecording, recognizeAudio, transcriptionText, validateMediaUrl } from './productMedia'
 import { requireProductLicense } from './productLicense'
-import { emotionMessage, emotionPrompt } from './productEmotions'
+import { emotionMessage, emotionPrompt, formatEmotionMessage } from './productEmotions'
+import { canSendSer, recognizeSer } from './productSer'
 import { recordProductTrace } from './productTrace'
 import { prepareCallPack, callTrackFile, mergeCallTracks, validateCallPack, validateCallResults, type RecognizedCallTrack } from './productCall'
 
@@ -55,6 +56,7 @@ interface Job {
   trackCount?: number
   trackFallback?: boolean
   emotionModel?: string
+  emotionSource?: 'text' | 'ser'
   emotionStatus?: 'fallback' | 'labeled'
   finishedAt?: number
   totalTokens?: number
@@ -221,7 +223,7 @@ export async function productJobSummary(kv: KeyValue, memberId: string) {
     id: job.id, state: job.state, createdAt: job.createdAt, model: job.model,
     modelAttempts: job.modelAttempts, callbackAttempts: job.callbackAttempts, status: job.status,
     outcome: job.outcome, scenario: job.scenario, category: job.category ?? 'text', trackCount: job.trackCount, trackFallback: job.trackFallback, finishedAt: job.finishedAt, totalTokens: job.totalTokens,
-    emotionModel: job.emotionModel, emotionStatus: job.emotionStatus,
+    emotionModel: job.emotionModel, emotionSource: job.emotionSource, emotionStatus: job.emotionStatus,
     privacyMask: job.privacyMask, privacyCounts: job.privacyCounts, failureReason: job.failureReason, promptCode: job.promptCode,
     siteStructureRejections: job.siteStructureRejections, siteNavigationNormalized: job.siteNavigationNormalized
   }))
@@ -331,7 +333,8 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
               item.model = model.model
             })) return
             callback = failure(input, true)
-            const answer = await transcribeAudio(model.baseUrl, model.key, model.model, file, input.audio.language, send, job.expiresAt)
+            const recognized = await recognizeAudio(model.baseUrl, model.key, model.model, file, input.audio.language, send, job.expiresAt)
+            const answer = transcriptionText(recognized)
             callback = { url: input.callbackUrl, body: { result: answer } }
             if (job.category === 'audio' && input.audio.detectEmotions === true) {
               // Persist the paid ASR result first. An interruption during analysis still delivers it.
@@ -341,33 +344,54 @@ export async function processTextJob(kv: KeyValue, memberId: string, send = fetc
               })) return
 
               try {
-                const textModel = await resolveTextModel(kv, memberId)
-                if (job.expiresAt - Date.now() <= 11_000) throw new SettingsError(408, 'Emotion analysis deadline')
-                const shield = textModel.privacyMask ? new Shield() : null
-                const transcript = Array.from(answer).slice(0, 6000).join('')
-                const messages = [
-                  { role: 'system', content: emotionPrompt },
-                  { role: 'user', content: transcript }
-                ]
-                const masked = shield ? shield.mask(messages) : messages
-                if (!await updateJob(kv, memberId, job.id, (item) => {
-                  item.modelAttempts++
-                  item.emotionModel = textModel.model
-                  item.privacyMask = textModel.privacyMask
-                  item.privacyCounts = shield?.stats()
-                })) return
+                const mode = await emotionMode(kv, memberId)
+                if (mode === 'ser') {
+                  const provider = await resolveSerProvider(kv, memberId)
+                  const budget = Math.min(5000, job.expiresAt - Date.now() - 11_000)
+                  if (budget > 0 && canSendSer(file, recognized?.duration)) {
+                    if (!await updateJob(kv, memberId, job.id, (item) => {
+                      item.modelAttempts++
+                      item.emotionSource = 'ser'
+                      item.emotionModel = provider.model
+                    })) return
 
-                const budget = Math.min(30_000, job.expiresAt - Date.now() - 11_000)
-                if (budget <= 0) throw new SettingsError(408, 'Emotion analysis deadline')
-                const signal = AbortSignal.timeout(budget)
-                const result = await completeTextModel({
-                  kind: textModel.provider, baseUrl: textModel.baseUrl, key: textModel.key, model: textModel.model,
-                  messages: masked, maxTokens: 128, json: true
-                }, (url, init) => send(url, { ...init, signal }), (tokens) => { totalTokens = tokens })
-                const labeled = emotionMessage(answer, result, input.audio.language)
-                if (labeled !== answer) {
-                  callback = { url: input.callbackUrl, body: { result: labeled } }
-                  emotionLabeled = true
+                    const result = await recognizeSer(provider.baseUrl, provider.key, provider.model, file, recognized?.duration,
+                      Math.min(budget, job.expiresAt - Date.now() - 11_000), send)
+                    if (result) {
+                      callback = { url: input.callbackUrl, body: { result: formatEmotionMessage(answer, [result.label], input.audio.language) } }
+                      emotionLabeled = true
+                    }
+                  }
+                } else {
+                  const textModel = await resolveTextModel(kv, memberId)
+                  if (job.expiresAt - Date.now() <= 11_000) throw new SettingsError(408, 'Emotion analysis deadline')
+                  const shield = textModel.privacyMask ? new Shield() : null
+                  const transcript = Array.from(answer).slice(0, 6000).join('')
+                  const messages = [
+                    { role: 'system', content: emotionPrompt },
+                    { role: 'user', content: transcript }
+                  ]
+                  const masked = shield ? shield.mask(messages) : messages
+                  if (!await updateJob(kv, memberId, job.id, (item) => {
+                    item.modelAttempts++
+                    item.emotionSource = 'text'
+                    item.emotionModel = textModel.model
+                    item.privacyMask = textModel.privacyMask
+                    item.privacyCounts = shield?.stats()
+                  })) return
+
+                  const budget = Math.min(30_000, job.expiresAt - Date.now() - 11_000)
+                  if (budget <= 0) throw new SettingsError(408, 'Emotion analysis deadline')
+                  const signal = AbortSignal.timeout(budget)
+                  const result = await completeTextModel({
+                    kind: textModel.provider, baseUrl: textModel.baseUrl, key: textModel.key, model: textModel.model,
+                    messages: masked, maxTokens: 128, json: true
+                  }, (url, init) => send(url, { ...init, signal }), (tokens) => { totalTokens = tokens })
+                  const labeled = emotionMessage(answer, result, input.audio.language)
+                  if (labeled !== answer) {
+                    callback = { url: input.callbackUrl, body: { result: labeled } }
+                    emotionLabeled = true
+                  }
                 }
               } catch { /* ASR is already saved; analysis errors do not fail transcription. */ }
             }

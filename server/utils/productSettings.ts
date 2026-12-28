@@ -7,6 +7,7 @@ import { providerBaseUrl, SettingsError, testTextModel } from './productProvider
 import { TEXT_SCENARIOS, type TextScenario, type TextRoutes } from '#shared/productScenarios'
 import { mediaProviderUrl, testAudioFile, transcribeAudio } from './productMedia'
 import { extractFile, extractSample } from './productExtract'
+import { serAvailable, serModelName, serProviderUrl } from './productSer'
 
 interface StoredConnection extends Omit<ConnectionView, 'hasKey' | 'hasBaseUrl'> {
   keyEnc: string
@@ -27,6 +28,8 @@ interface SettingsRecord {
   defaultAudioModelId?: string | null
   textRoutes?: TextRoutes
   privacyMask?: boolean
+  emotionMode?: 'text' | 'ser'
+  serProvider?: { baseUrlEnc: string, keyEnc: string, model: string, assigned: boolean }
 }
 
 async function readSettings(kv: KeyValue, memberId: string): Promise<SettingsRecord> {
@@ -72,7 +75,8 @@ function view(record: SettingsRecord): ProductSettingsView {
     defaultTextModelId: record.defaultTextModelId,
     defaultAudioModelId: record.defaultAudioModelId ?? null,
     textRoutes: record.textRoutes ?? {},
-    privacyMask: record.privacyMask !== false
+    privacyMask: record.privacyMask !== false,
+    ser: { mode: record.emotionMode ?? 'text', available: serAvailable(), configured: Boolean(record.serProvider), assigned: record.serProvider?.assigned === true, model: record.serProvider?.model }
   }
 }
 
@@ -113,6 +117,24 @@ export async function resolveAudioModel(kv: KeyValue, memberId: string) {
   const connection = find(record.connections, model.connectionId, 'Подключение')
   if (connection.provider !== 'standAsr') throw new SettingsError(409, 'Выберите модель распознавания речи.')
   return { model: model.model, baseUrl: resolveConnectionUrl(connection), key: decryptSecret(connection.keyEnc) }
+}
+
+export async function emotionMode(kv: KeyValue, memberId: string): Promise<'text' | 'ser'> {
+  await ensureInstalled(kv, memberId)
+  return (await readSettings(kv, memberId)).emotionMode ?? 'text'
+}
+
+export async function resolveSerProvider(kv: KeyValue, memberId: string) {
+  await ensureInstalled(kv, memberId)
+  const record = await readSettings(kv, memberId)
+  if (!serAvailable() || record.emotionMode !== 'ser' || !record.serProvider?.assigned) {
+    throw new SettingsError(409, 'Акустический анализ эмоций не назначен.')
+  }
+  return {
+    baseUrl: serProviderUrl(decryptSecret(record.serProvider.baseUrlEnc)),
+    key: decryptSecret(record.serProvider.keyEnc),
+    model: serModelName(record.serProvider.model)
+  }
 }
 
 function text(value: unknown, label: string, max: number, optional = false): string {
@@ -219,6 +241,30 @@ export async function changeProductSettings(kv: KeyValue, memberId: string, raw:
       case 'setPrivacyMask':
         if (typeof body.enabled !== 'boolean') throw new SettingsError(400, 'Укажите состояние защиты личных данных.')
         record.privacyMask = body.enabled
+        break
+      case 'saveSerProvider': {
+        const baseUrl = serProviderUrl(text(body.baseUrl, 'Адрес SER API', 500))
+        const secret = text(body.key, 'API-ключ SER', 4096)
+        const model = serModelName(text(body.model, 'Модель SER', 80))
+        if (!/^[\x21-\x7e]+$/.test(secret)) throw new SettingsError(400, 'Проверьте API-ключ SER.')
+        record.serProvider = { baseUrlEnc: encryptSecret(baseUrl), keyEnc: encryptSecret(secret), model, assigned: false }
+        // A changed endpoint or key requires explicit reassignment; mode is preserved.
+        break
+      }
+      case 'setEmotionMode':
+        if (body.mode !== 'text' && body.mode !== 'ser') throw new SettingsError(400, 'Укажите режим эмоций.')
+        if (body.mode === 'ser' && (!serAvailable() || !record.serProvider)) {
+          throw new SettingsError(409, 'Акустический анализ эмоций недоступен.')
+        }
+        if (body.mode === 'ser' && record.serProvider) {
+          serProviderUrl(decryptSecret(record.serProvider.baseUrlEnc))
+          record.serProvider.assigned = true
+        }
+        record.emotionMode = body.mode
+        break
+      case 'deleteSerProvider':
+        delete record.serProvider
+        // Removing a selected SER must not silently switch to the text model.
         break
       case 'saveConnection':
         saveConnection(record, body)
