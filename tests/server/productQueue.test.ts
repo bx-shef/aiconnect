@@ -366,8 +366,12 @@ describe('durable product queue', () => {
     await processTextJob(kv, 'one', send, Date.now() + 1000)
     await enqueueTextRequest(kv, 'one', request({ payload_provider: 'text', payload_raw: 'flows_recommendations', callbackUrl: callback + '2' }))
     await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
     expect(chosen).toEqual(['deepseek-v4-pro', 'deepseek-flash'])
-    expect((await productJobSummary(kv, 'one')).some(job => job.scenario === 'flows' && job.model === 'deepseek-v4-pro')).toBe(true)
+    expect(await productJobSummary(kv, 'one')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ scenario: 'flows', model: 'deepseek-v4-pro', state: 'delivered', outcome: 'success' }),
+      expect.objectContaining({ model: 'deepseek-flash', state: 'delivered', outcome: 'success' })
+    ]))
     await changeProductSettings(kv, 'one', { action: 'deleteModel', id: updated.models[1]!.id })
     expect((await getProductSettings(kv, 'one')).textRoutes).toEqual({})
   })
