@@ -12,7 +12,7 @@ describe('AI Connect public landing', () => {
     expect(html).toContain('<link rel="canonical" href="https://aiconnect.bx-shef.by/">')
     expect(html).toContain('400')
     expect(html).toContain('15 дней')
-    expect(html).toContain('https://cowork.bx-shef.by/toolsai')
+    expect(html).toContain('https://toolsai.bx-shef.by/')
     expect(html).toContain('AI Connect не поддерживает генерацию изображений')
     expect(html).not.toContain('https://cowork.bx-shef.by/ai-connect')
     const ld = /<script type="application\/ld\+json">([\s\S]+?)<\/script>/.exec(html)
