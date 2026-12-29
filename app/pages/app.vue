@@ -5,7 +5,7 @@ import PortalFooter from '~/components/PortalFooter.vue'
 import { isPortalAdmin } from '~/utils/profile'
 import { serverCheckFailure, serverProblems, type ServerProblem } from '~/utils/serverHealth'
 import { ApiError } from '~/composables/useApi'
-import { productModeEnabled, type ProductSettingsView } from '#shared/productSettings'
+import type { ProductSettingsView } from '#shared/productSettings'
 
 const b24 = useB24()
 const router = useRouter()
@@ -23,8 +23,6 @@ async function openSettings() {
 const confirmation = useInstallConfirmation()
 const api = useApi()
 const noteError = ref('')
-const config = useRuntimeConfig()
-const product = computed(() => productModeEnabled(config.public.productMode))
 const settings = ref<ProductSettingsView>()
 const installStatus = ref<'confirmed' | 'pending'>()
 const isAdmin = ref(false)
@@ -34,7 +32,7 @@ const appCode = ref('')
 const serverCheckMessage = ref('')
 
 async function refreshDashboard() {
-  if (!isAdmin.value || !product.value) return
+  if (!isAdmin.value) return
   try {
     settings.value = await api.get<ProductSettingsView>('/api/settings', 5000)
   } catch { /* Keep the last successful snapshot. */ }
@@ -75,14 +73,12 @@ onMounted(async () => {
     // Wait for a pending installation before diagnosing its configuration.
     installStatus.value = await confirmation.check()
     await checkServer()
-    if (product.value) {
-      try {
-        await refreshDashboard()
-        void api.post('/api/settings/note', {}).catch((error) => {
-          noteError.value = error instanceof Error ? error.message : 'Не удалось установить справку Note.'
-        })
-      } catch { /* configuration diagnostics are displayed above */ }
-    }
+    try {
+      await refreshDashboard()
+      void api.post('/api/settings/note', {}).catch((error) => {
+        noteError.value = error instanceof Error ? error.message : 'Не удалось установить справку Note.'
+      })
+    } catch { /* configuration diagnostics are displayed above */ }
   }
 })
 </script>
@@ -92,7 +88,7 @@ onMounted(async () => {
     <main class="mx-auto flex max-w-4xl flex-col gap-4 px-4 pb-6 sm:px-6">
       <B24PageHeader
         title="AI Connect"
-        :description="product ? 'Подключайте собственные AI-модели к BitrixGPT.' : 'Исследование и запись запросов протокола BitrixGPT.'"
+        description="Подключайте собственные AI-модели к BitrixGPT."
         :b24ui="{ root: 'py-5 sm:py-7', title: 'text-2xl sm:text-3xl', description: 'mt-2 text-sm' }"
       >
         <template #headline>
@@ -100,7 +96,7 @@ onMounted(async () => {
         </template>
         <template #links>
           <B24Button
-            v-if="isAdmin && product"
+            v-if="isAdmin"
             color="air-secondary"
             label="Настройки"
             icon="i-bx24-outline-settings"
@@ -109,7 +105,6 @@ onMounted(async () => {
             @click="openSettings"
           />
           <PortalFooter
-            v-if="product"
             help-only
           />
         </template>
@@ -164,7 +159,7 @@ onMounted(async () => {
         :title="noteError"
       />
       <B24Card
-        v-if="product && isAdmin && settings"
+        v-if="isAdmin && settings"
       >
         <div class="flex flex-wrap justify-between gap-3">
           <div>
@@ -184,20 +179,13 @@ onMounted(async () => {
           />
         </div>
       </B24Card>
-      <B24Button
-        v-if="isAdmin && !product"
-        color="air-primary"
-        label="Запись запросов BitrixGPT"
-        to="/spy"
-        data-testid="app-spy"
-      />
       <B24Alert
         v-if="loadError"
         color="air-primary-alert"
         title="Не удалось узнать, кто открыл приложение"
         :description="loadError"
       />
-      <PortalFooter :build-only="product" />
+      <PortalFooter build-only />
     </main>
   </InPortalGate>
 </template>

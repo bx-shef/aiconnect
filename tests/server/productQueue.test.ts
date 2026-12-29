@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { changeProductSettings, getProductSettings } from '../../server/utils/productSettings'
 import { enqueueProductRequest, enqueueTextRequest, processTextJob, productJobSummary } from '../../server/utils/productQueue'
+import { requireProductLicense } from '../../server/utils/productLicense'
 import { productJobsKey, removePortal, saveInstall, type KeyValue } from '../../server/utils/tokenStore'
+
+vi.mock('../../server/utils/productLicense', async original => ({
+  ...await original<typeof import('../../server/utils/productLicense')>(),
+  requireProductLicense: vi.fn()
+}))
 
 const data = new Map<string, unknown>()
 const kv: KeyValue = {
@@ -21,6 +27,8 @@ const request = (extra = {}) => JSON.stringify({
 })
 
 beforeEach(async () => {
+  vi.mocked(requireProductLicense).mockReset()
+  vi.mocked(requireProductLicense).mockResolvedValue(undefined)
   data.clear()
   vi.stubEnv('B24_TOKEN_ENC_KEY', 'a'.repeat(64))
   await saveInstall(kv, { memberId: 'one', domain: 'one.bitrix24.ru', accessToken: 'AT', refreshToken: 'RT', expiresIn: 3600, applicationToken: 'app' })
@@ -31,6 +39,23 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllEnvs())
 
 describe('durable product queue', () => {
+  it.each(['text', 'audio', 'call'] as const)('refuses unlicensed %s requests even with the former bypass environment', async (category) => {
+    const actual = await vi.importActual<typeof import('../../server/utils/productLicense')>('../../server/utils/productLicense')
+    vi.mocked(requireProductLicense).mockImplementation(actual.requireProductLicense)
+    vi.stubEnv('AICONNECT_LICENSE_REQUIRED', '0')
+    const requests: string[] = []
+    const send = (async (url: string) => {
+      requests.push(url)
+      return new Response(null, { status: 200 })
+    }) as typeof fetch
+    const body = category === 'text' ? request() : request({ payload_provider: 'audio', prompt: { file: 'https://cdn-ru.bitrix24.ru/private/call.mp4', fields: { type: 'audio/mp4' } } })
+    await enqueueProductRequest(kv, 'one', body, category)
+    await processTextJob(kv, 'one', send)
+    await processTextJob(kv, 'one', send, Date.now() + 1000)
+    expect(requests).toEqual([errorCallback])
+    expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'error', state: 'delivered' })
+  })
+
   it.each(['flows_recommendations', 'selling_seo_product_description', 'correct_mistakes'])('preserves the original prompt for %s', async (code) => {
     const prompt = 'Original wording from Bitrix24. CONTEXT: example.'
     const prompts: string[] = []

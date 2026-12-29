@@ -3,7 +3,7 @@ import PortalFooter from '~/components/PortalFooter.vue'
 import CopyButton from '~/components/CopyButton.vue'
 import SettingsCard from '~/components/SettingsCard.vue'
 import SettingsRow from '~/components/SettingsRow.vue'
-import { PROVIDER_PRESETS, productModeEnabled, type ConnectionView, type ModelView, type ModelTest, type ProductSettingsView, type ProviderKind } from '#shared/productSettings'
+import { PROVIDER_PRESETS, type ConnectionView, type ModelView, type ModelTest, type ProductSettingsView, type ProviderKind } from '#shared/productSettings'
 import { engineState, executeRegistrationPlan, parseEngineList, registerPlan, unregisterPlan, type EngineRecord, type SpyEngine } from '~/utils/spy'
 import { JOB_FAILURE_LABELS, MISSING_USER_COMMAND_MESSAGE, TEXT_SCENARIOS, siteStructureViolationLabel, type JobFailureReason, type ScenarioPrompt, type SiteStructureRejection, type TextScenario } from '#shared/productScenarios'
 import { SETTINGS_SECTIONS as sections, type SettingsSection as Section } from '~/utils/settingsSections'
@@ -40,8 +40,6 @@ const portalDomain = ref('')
 const inSettingsSlider = ref(false)
 const noteError = ref('')
 const open = ref(false)
-const config = useRuntimeConfig()
-const product = computed(() => productModeEnabled(config.public.productMode))
 const section = ref<Section>(sections.find(item => item.id === route.query.section)?.id ?? (route.query.section === 'models' ? 'connections' : 'start'))
 const current = computed(() => sections.find(item => item.id === section.value)!)
 const nav = computed(() => sections.map(item => ({
@@ -205,7 +203,7 @@ async function load() {
   error.value = ''
   loading.value = true
   try {
-    if (!product.value || !await b24.init()) return
+    if (!await b24.init()) return
     const frame = b24.getOrThrow()
     frame.parent.setTitle('AI Connect — настройки')
     inSettingsSlider.value = b24.sliderPlace() === 'aiconnect-settings'
@@ -425,17 +423,7 @@ onMounted(async () => {
 
 <template>
   <InPortalGate>
-    <div
-      v-if="!product"
-      class="p-6"
-    >
-      <B24Alert
-        color="air-primary-warning"
-        title="Откройте продуктовое приложение AI Connect"
-      />
-    </div>
     <B24DashboardGroup
-      v-else
       unit="px"
       storage="local"
     >
@@ -1082,7 +1070,6 @@ onMounted(async () => {
                   <B24Alert
                     :color="license.mode === 'active' ? 'air-primary-success' : 'air-primary-warning'"
                     :title="licenseLabel"
-                    :description="!license.required ? 'На тестовом сервере функции доступны и без лицензии.' : undefined"
                   />
                   <SettingsCard title="Состояние">
                     <SettingsRow label="Тип лицензии">

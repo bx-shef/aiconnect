@@ -1,10 +1,8 @@
-import { productModeEnabled } from '#shared/productSettings'
 import { processTextJob } from '../utils/productQueue'
 import { portalStore } from '../utils/requestContext'
 
 /** Durable job polling is needed even if the original HTTP request or process ended. */
 export default defineNitroPlugin((nitroApp) => {
-  if (!productModeEnabled(useRuntimeConfig().public.productMode)) return
   const active = new Map<string, Promise<void>>()
   let scanning = false
   let cursor = 0

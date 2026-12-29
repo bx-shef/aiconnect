@@ -49,7 +49,3 @@ export interface ProductSettingsView {
   textRoutes: TextRoutes
   privacyMask: boolean
 }
-
-export function productModeEnabled(value: unknown): boolean {
-  return value === true || value === 'true' || value === '1'
-}

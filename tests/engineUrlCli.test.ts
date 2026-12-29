@@ -13,11 +13,12 @@ describe('engine URL command', () => {
     const url = new URL(result.stdout.trim())
     const [, base, api, engine, segment, category] = url.pathname.split('/')
     expect([url.origin, base, api, engine, category]).toEqual(['https://example.test', 'aiconnect-ai', 'api', 'engine', 'audio'])
-    expect(memberIdFromSegment(segment!, key)).toBe('abc123')
+    expect(memberIdFromSegment(segment!, key, 'product-audio')).toBe('abc123')
+    expect(memberIdFromSegment(segment!, key)).toBeNull()
     expect(result.stdout).toBe(url.href + '\n')
   })
 
-  it.each([['bad/id', 'text'], ['abc', 'unknown'], ['abc'], ['abc', 'text', 'extra']])('rejects invalid arguments %j', (...args) => {
+  it.each([['bad/id', 'text'], ['abc', 'unknown'], ['abc', 'image'], ['abc', 'vision'], ['abc', 'classify'], ['abc'], ['abc', 'text', 'extra']])('rejects invalid arguments %j', (...args) => {
     const result = invoke(...args)
     expect(result.stderr).toContain('Usage:')
     expect(result.status).toBe(1)
