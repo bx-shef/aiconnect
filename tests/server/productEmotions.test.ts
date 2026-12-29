@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { emotionMessage, emotionPrompt, emotionJsonPrompt, emotionSchema } from '../../server/utils/productEmotions'
+import { emotionMessage, emotionPrompt, emotionJsonPrompt, emotionSchema, formatEmotionMessage } from '../../server/utils/productEmotions'
 
 const text = 'Синтетическая расшифровка.'
 const block = (words: string) => '[i][color=#828B95]Эмоции: ' + words + '[/color][/i]\n' + text
@@ -29,5 +29,10 @@ describe('text emotion classification', () => {
     { labels: ['unknown'], expected: text }
   ])('formats textual labels: $labels', ({ labels, expected }) => {
     expect(emotionMessage(text, JSON.stringify({ emotions: labels }), 'Русский')).toBe(expected)
+  })
+
+  it('keeps the independent acoustic formatter separate from text contradiction rules', () => {
+    expect(formatEmotionMessage(text, ['спокойствие', 'радость'], 'Русский')).toBe(block('спокойствие, радость'))
+    expect(formatEmotionMessage(text, ['злость'], 'Русский')).toBe(block('злость'))
   })
 })

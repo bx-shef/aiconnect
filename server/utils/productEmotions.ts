@@ -59,7 +59,13 @@ export function emotionMessage(transcript: string, result: string, language: str
   const valid = [...new Set(value.emotions.filter((item): item is Emotion =>
     typeof item === 'string' && Object.hasOwn(emotions, item)))]
   if (valid.includes('спокойствие') && valid.length > 1) return transcript
-  const selected = valid.slice(0, 3)
+  return formatEmotionMessage(transcript, valid, language)
+}
+
+export function formatEmotionMessage(transcript: string, labels: unknown, language: string): string {
+  if (!Array.isArray(labels)) return transcript
+  const selected = [...new Set(labels.filter((item): item is Emotion =>
+    typeof item === 'string' && Object.hasOwn(emotions, item)))].slice(0, 3)
   if (!selected.length) return transcript
 
   const locale = language.trim().toLowerCase().split(/[-_]/, 1)[0]

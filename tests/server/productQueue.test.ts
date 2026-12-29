@@ -728,8 +728,14 @@ describe('durable product queue', () => {
   ])('uses strict emotion JSON contract and preserves ASR: $mode', async ({ mode, expected, calls }) => {
     const asr = 'https://asr.example.test/v1'
     const text = 'https://schema.example.test/v1'
+    const ser = 'https://ser.example.test/v1'
     vi.stubEnv('AICONNECT_PROVIDER_URLS', text)
     vi.stubEnv('AICONNECT_STAND_ASR_URL', asr)
+    vi.stubEnv('AICONNECT_SER_ENABLED', '1')
+    vi.stubEnv('AICONNECT_SER_URLS', ser)
+    await changeProductSettings(kv, 'one', { action: 'saveSerProvider', baseUrl: ser, key: 'ser-key', model: 'ser-fixture' })
+    await changeProductSettings(kv, 'one', { action: 'setEmotionMode', mode: 'ser' })
+    await changeProductSettings(kv, 'one', { action: 'setEmotionMode', mode: 'text' })
     const connected = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Local text', provider: 'custom', baseUrl: text, key: 'text-key' })
     const textConfigured = await changeProductSettings(kv, 'one', { action: 'saveModel', name: 'Local text', model: 'fixture', connectionId: connected.connections.at(-1)!.id })
     await changeProductSettings(kv, 'one', { action: 'setDefaultModel', id: textConfigured.models.at(-1)!.id })
@@ -740,12 +746,14 @@ describe('durable product queue', () => {
     const requests: { body: Record<string, unknown>, signal?: AbortSignal | null }[] = []
     const callbacks: unknown[] = []
     let asrCalls = 0
+    let serCalls = 0
     const send = (async (url: string, init: RequestInit) => {
       if (url === media) return new Response(Uint8Array.from([0x49, 0x44, 0x33, 0, 0]), { headers: { 'Content-Type': 'audio/mpeg' } })
       if (url === asr + '/audio/transcriptions') {
         asrCalls++
-        return Response.json({ text: transcript })
+        return Response.json({ text: transcript, duration: 12 })
       }
+      if (url === ser + '/audio/emotions') serCalls++
       if (url === text + '/chat/completions') {
         requests.push({ body: JSON.parse(String(init.body)), signal: init.signal })
         if (mode.startsWith('fallback') && requests.length === 1) {
@@ -776,6 +784,7 @@ describe('durable product queue', () => {
     await processTextJob(kv, 'one', send)
     await processTextJob(kv, 'one', send, Date.now() + 1000)
     expect(asrCalls).toBe(1)
+    expect(serCalls).toBe(0)
     expect(requests).toHaveLength(calls)
     expect(requests[0]?.body).toMatchObject({
       messages: [{ role: 'system', content: expect.stringContaining(emotionPrompt) }, { role: 'user' }],
@@ -795,7 +804,7 @@ describe('durable product queue', () => {
     expect(callbacks).toEqual([{ result: expected + transcript }])
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({
       state: 'delivered', outcome: 'success', modelAttempts: calls + 1,
-      emotionStatus: expected ? 'labeled' : 'fallback', callbackAttempts: 1
+      emotionSource: 'text', emotionStatus: expected ? 'labeled' : 'fallback', callbackAttempts: 1
     })
   })
 

@@ -35,7 +35,7 @@ describe('tenant product settings', () => {
     expect((await getProductSettings(kv, 'one')).emotionMode).toBe('text')
     expect((await changeProductSettings(kv, 'one', { action: 'setEmotionMode', mode: 'off' })).emotionMode).toBe('off')
     expect((await getProductSettings(kv, 'two')).emotionMode).toBe('text')
-    await expect(changeProductSettings(kv, 'one', { action: 'setEmotionMode', mode: 'ser' })).rejects.toMatchObject({ status: 400 })
+    await expect(changeProductSettings(kv, 'one', { action: 'setEmotionMode', mode: 'ser' })).rejects.toMatchObject({ status: 409 })
     expect((await getProductSettings(kv, 'one')).emotionMode).toBe('off')
     expect((await changeProductSettings(kv, 'one', { action: 'setEmotionMode', mode: 'text' })).emotionMode).toBe('text')
   })

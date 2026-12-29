@@ -979,7 +979,8 @@ onMounted(async () => {
                       :model-value="state.emotionMode ?? 'text'"
                       :items="[
                         { label: 'Только расшифровка', value: 'off' },
-                        { label: 'Эмоции по тексту', value: 'text' }
+                        { label: 'Эмоции по тексту', value: 'text' },
+                        ...(state.emotionMode === 'ser' ? [{ label: 'Эмоции по звуку (эксперимент)', value: 'ser' }] : [])
                       ]"
                       :search-input="false"
                       value-key="value"

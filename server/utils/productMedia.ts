@@ -232,8 +232,11 @@ export async function recognizeAudio(baseUrl: string, key: string, model: string
   }
 }
 
-export async function transcribeAudio(baseUrl: string, key: string, model: string, file: AudioFile, language: string, send = fetch, deadline?: number): Promise<string> {
-  const result = await recognizeAudio(baseUrl, key, model, file, language, send, deadline)
+export function transcriptionText(result: RecognitionResult | null): string {
   if (!result) throw new SettingsError(502, 'No speech in audio')
   return result.text || result.segments.map(segment => segment.text).join('\n')
+}
+
+export async function transcribeAudio(baseUrl: string, key: string, model: string, file: AudioFile, language: string, send = fetch, deadline?: number): Promise<string> {
+  return transcriptionText(await recognizeAudio(baseUrl, key, model, file, language, send, deadline))
 }
