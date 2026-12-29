@@ -526,7 +526,11 @@ describe('durable product queue', () => {
     expect((await productJobSummary(kv, 'one'))[0]).toMatchObject({ outcome: 'success', scenario: 'sites', state: 'delivered' })
   })
 
-  it('routes audio to a separate ASR model and never sends the signed file URL to the provider', async () => {
+  it.each([
+    { mime: 'audio/mpeg', extension: 'mp3', bytes: '4944330000' },
+    { mime: 'video/mp4', extension: '', bytes: '00000018667479706d703432' },
+    { mime: 'video/webm', extension: '', bytes: '1a45dfa300000000' }
+  ])('returns only ASR for $mime even with detectEmotions=true', async ({ mime, extension, bytes }) => {
     vi.stubEnv('AICONNECT_STAND_ASR_URL', 'https://operator.example.test/v1')
     vi.stubEnv('AICONNECT_PROVIDER_URLS', 'https://asr.example.test/private/v1')
     const added = await changeProductSettings(kv, 'one', { action: 'saveConnection', name: 'Speech', provider: 'standAsr', baseUrl: 'https://asr.example.test/private/v1', key: 'asr-key' })
@@ -537,15 +541,15 @@ describe('durable product queue', () => {
     expect(JSON.stringify(configured)).not.toContain('/private/v1')
     await expect(changeProductSettings(kv, 'one', { action: 'setDefaultModel', id: modelId })).rejects.toMatchObject({ status: 400 })
     await expect(changeProductSettings(kv, 'one', { action: 'setScenarioModel', scenario: 'flows', id: modelId })).rejects.toMatchObject({ status: 400 })
-    const media = 'https://cdn-ru.bitrix24.ru/private/audio.mp3'
+    const media = 'https://cdn-ru.bitrix24.ru/private/message'
     const body = JSON.stringify({
-      payload_provider: 'audio', prompt: { file: media, fileExtension: 'mp3', fields: { type: 'audio/mpeg' } },
-      payload_markers: { language: 'Русский' }, callbackUrl: callback, errorCallbackUrl: errorCallback, ttl: 120
+      payload_provider: 'audio', prompt: { file: media, fileExtension: extension, fields: extension ? { type: mime } : {} },
+      payload_markers: { language: 'Русский', type: mime, detectEmotions: true }, callbackUrl: callback, errorCallbackUrl: errorCallback, ttl: 120
     })
     const send = (async (url: string, init: RequestInit) => {
       if (url === media) {
         expect(init.headers).toBeUndefined()
-        return new Response(Uint8Array.from([0x49, 0x44, 0x33, 0, 0]), { headers: { 'Content-Type': 'audio/mpeg' } })
+        return new Response(Uint8Array.from(Buffer.from(bytes, 'hex')), { headers: { 'Content-Type': extension ? mime : 'application/octet-stream' } })
       }
       if (url === 'https://asr.example.test/private/v1/audio/transcriptions') {
         const form = init.body as FormData
