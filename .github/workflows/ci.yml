@@ -62,6 +62,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Dependency audit
+        run: pnpm audit --audit-level low
+
       - name: Prepare Nuxt
         # Генерирует .nuxt/eslint.config.mjs и tsconfig, от которых зависят lint и typecheck.
         run: pnpm exec nuxi prepare
