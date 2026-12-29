@@ -51,6 +51,33 @@ describe('audio transport', () => {
     expect(fake).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    { mime: 'video/mp4', extension: 'mp4', asrMime: 'audio/mp4', bytes: '00000018667479706d703432' },
+    { mime: 'video/webm', extension: 'webm', asrMime: 'audio/webm', bytes: '1a45dfa300000000' }
+  ])('accepts a video message without extension and checks container: $mime', async ({ mime, extension, asrMime, bytes }) => {
+    const url = 'https://cdn-ru.bitrix24.ru/private/video'
+    const content = Uint8Array.from(Buffer.from(bytes, 'hex'))
+    const downloadable = vi.fn(async () => new Response(content, { headers: { 'Content-Type': mime } })) as typeof fetch
+    // Bitrix24 may provide MIME in the request or in the CDN response only.
+    for (const markerMime of [mime, '']) {
+      const file = await downloadAudio(url, 'test.bitrix24.ru', '', markerMime, downloadable)
+      expect(file).toMatchObject({ extension, mime: asrMime, bytes: content })
+      const request = vi.fn(async (_url: string, init: RequestInit) => {
+        const form = init.body as FormData
+        const attachment = form.get('file') as File
+        expect(attachment.name).toBe('recording.' + extension)
+        expect(attachment.type).toBe(asrMime)
+        return Response.json({ text: 'Video transcription' })
+      }) as typeof fetch
+      expect(await transcribeAudio('https://asr.example.test/v1', 'test-key', 'large-v3-turbo', file, 'ru', request)).toBe('Video transcription')
+      expect(request).toHaveBeenCalledTimes(1)
+    }
+    const fake = vi.fn(async () => new Response('not a video', { headers: { 'Content-Type': mime } })) as typeof fetch
+    await expect(downloadAudio(url, 'test.bitrix24.ru', '', mime, fake)).rejects.toMatchObject({ status: 400 })
+    const wrongContainer = vi.fn(async () => new Response(Uint8Array.from(Buffer.from('524946460000000057415645', 'hex')), { headers: { 'Content-Type': mime } })) as typeof fetch
+    await expect(downloadAudio(url, 'test.bitrix24.ru', '', '', wrongContainer)).rejects.toMatchObject({ status: 400 })
+  })
+
   it('does not authorize audio with the previously issued text address', () => {
     const key = Buffer.alloc(32, 9)
     const text = portalSegment('test', key)
