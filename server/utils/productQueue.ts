@@ -129,7 +129,7 @@ function readRequest(raw: string, domain: string, category: 'text' | 'audio' | '
         audio: {
           url: validateMediaUrl(prompt.file, domain),
           extension: typeof prompt.fileExtension === 'string' ? prompt.fileExtension : '',
-          mime: typeof fields.type === 'string' ? fields.type : '',
+          mime: typeof fields.type === 'string' ? fields.type : typeof markers.type === 'string' ? markers.type : '',
           language: typeof markers.language === 'string' ? markers.language : ''
         }
       },
