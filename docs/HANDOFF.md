@@ -23,6 +23,7 @@
 - Лицензия active/required; четыре подключения и пять сохранённых моделей, маскирование включено.
 - REST profile, scope и ai.engine.list выполнены через SDK и штатное обновление OAuth. В регистрации три категории text, audio, call с текущим QA-адресом.
 - Реальные контрольные вызовы DeepSeek Flash, Whisper Large V3 Turbo, File Extract для текста и изображения дали HTTP 200 и ожидаемые результаты.
+- Проверка OpenAI отложена владельцем до получения тестовых реквизитов; в текущий реальный прогон OpenAI не входил.
 - Изолированная очередь итоговой сборки получила ответ DeepSeek Flash, 254 токена, маскировала один телефон и восстановила его в тексте; тестовый callback один, журнал delivered/success.
 - Этим испытанием не подтверждён результат нового запроса в штатном интерфейсе BitrixGPT. Встроенный браузер не запускается с `failed to write kernel assets (os error 3)`. Для нативного прогона требуется авторизованный доступ к текущему тестовому порталу.
 
@@ -39,4 +40,4 @@
 - [Публичный health](https://aiconnect.bx-shef.by/api/health), [QA health](https://stand.bx-shef.by/aiconnect-qa-78941z/api/health).
 - Административные API — `/api/settings`, `/api/settings/engine`, `/api/settings/license`, `/api/settings/note`; использовать обычную проверенную авторизацию тестового портала.
 - Очередь — `server/utils/productQueue.ts`, запись содержимого — `server/utils/productTrace.ts`, справка — `shared/helpArticles.ts`, `server/utils/productNote.ts`.
-- Юридическая и лицензионная история — [license-server #152](https://github.com/bx-shef/license-server/pull/152). Права и документацию сверять через MCP B24 UI, JS SDK и REST API. Не изменять старые порталы, не отправлять обращения в поддержку без поручения.
+- Юридическая и лицензионная история — [license-server #152](https://github.com/bx-shef/license-server/pull/152). Права и документацию сверять через MCP B24 UI, JS SDK и REST API. Не изменять старые порталы, не отправлять новые тестовые обращения в поддержку без отдельного разрешения владельца.
