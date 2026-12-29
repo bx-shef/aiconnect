@@ -72,7 +72,10 @@ export function validateMediaUrl(raw: unknown, portalDomain: string): string {
 
 function audioFormat(extension: string, mime: string): { extension: string, mime: string } {
   const ext = extension.toLowerCase().replace(/^\./, '')
-  const type = mime.toLowerCase().split(';', 1)[0]!.trim().replace('audio/x-wav', 'audio/wav')
+  const suppliedType = mime.toLowerCase().split(';', 1)[0]!.trim()
+  const type = suppliedType === 'video/mp4' || suppliedType === 'video/webm'
+    ? suppliedType.replace('video/', 'audio/')
+    : suppliedType.replace('audio/x-wav', 'audio/wav')
   if (Object.hasOwn(FORMATS, ext)) return { extension: ext, mime: FORMATS[ext]! }
   const entry = Object.entries(FORMATS).find(([, value]) => value === type)
   if (!entry) throw new SettingsError(400, 'Unsupported audio format')
