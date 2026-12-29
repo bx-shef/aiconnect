@@ -76,7 +76,7 @@ async function exchange(kv: KeyValue, memberId: string, action: 'activate' | 're
   try {
     response = await fetch(`${SERVER}/api/v1/${action}`, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000), headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ product: LICENSE_PRODUCT, key, fp: licenseFingerprint(memberId, portal.domain), fp_ver: 2, domain: portal.domain, version: '1.0.0',
+      body: JSON.stringify({ product: LICENSE_PRODUCT, key, fp: licenseFingerprint(memberId, portal.domain), fp_ver: 2, domain: portal.domain, version: '1.0.1',
         ...(userId ? { eula: { accepted: true, by: `id ${userId}`, version: agreementVersion } } : {}) })
     })
   } catch {
