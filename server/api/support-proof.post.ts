@@ -1,8 +1,6 @@
-import { assertProductMode } from '../utils/productAccess'
 import { consumeSupportProof } from '../utils/supportProof'
 
 export default defineEventHandler(async (event) => {
-  assertProductMode(event, true)
   setResponseHeader(event, 'Cache-Control', 'no-store')
   const chunks: Buffer[] = []
   let size = 0

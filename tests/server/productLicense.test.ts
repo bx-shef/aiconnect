@@ -33,13 +33,9 @@ it('verifies the signature, product, portal binding and expiry', () => {
   expect(evaluateLicense(issue(), 'one', host, 2000, keys).mode).toBe('expired')
 })
 
-it('denies calls without a license when required, including invalid configuration', async () => {
-  vi.stubEnv('AICONNECT_LICENSE_REQUIRED', 'true')
+it.each([undefined, '', '0', 'false', 'true', 'typo'])('requires a license regardless of legacy environment value %s', async (value) => {
+  vi.stubEnv('AICONNECT_LICENSE_REQUIRED', value)
   await expect(requireProductLicense(kv, 'one')).rejects.toMatchObject({ status: 403 })
-  vi.stubEnv('AICONNECT_LICENSE_REQUIRED', 'typo')
-  await expect(requireProductLicense(kv, 'one')).rejects.toMatchObject({ status: 403 })
-  vi.stubEnv('AICONNECT_LICENSE_REQUIRED', '0')
-  await expect(requireProductLicense(kv, 'one')).resolves.toBeUndefined()
 })
 
 it('records only after explicit activation on an installed portal, encrypts at rest, and clears on uninstall', async () => {

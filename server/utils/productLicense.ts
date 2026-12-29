@@ -52,18 +52,13 @@ async function record(kv: KeyValue, memberId: string): Promise<LicenseRecord> {
   return (await kv.getItem(productLicenseKey(memberId)) as LicenseRecord | null) ?? {}
 }
 
-export function licenseRequired(): boolean {
-  const value = (process.env.AICONNECT_LICENSE_REQUIRED ?? '').trim().toLowerCase()
-  return !['', '0', 'false'].includes(value)
-}
-
 export async function getProductLicense(kv: KeyValue, memberId: string) {
   const portal = await getPortal(kv, memberId)
   if (!portal) throw new SettingsError(409, 'Установка портала не подтверждена.')
   const saved = await record(kv, memberId)
   return {
     ...evaluateLicense(saved.certificate, memberId, portal.domain),
-    required: licenseRequired(),
+    required: true as const,
     fingerprint: licenseFingerprint(memberId, portal.domain),
     hasKey: Boolean(saved.keyEnc),
     agreementUrl: `${SERVER}/eula/${LICENSE_PRODUCT}`,
@@ -127,7 +122,6 @@ export async function changeProductLicense(kv: KeyValue, memberId: string, userI
 
 /** Settings stay accessible. Only calls to paid services are gated. */
 export async function requireProductLicense(kv: KeyValue, memberId: string) {
-  if (!licenseRequired()) return
   const saved = await record(kv, memberId)
   if (saved.keyEnc && Date.now() - (saved.renewedAt ?? 0) > 20 * 3600_000 && Date.now() - (saved.attemptAt ?? 0) > 3600_000) {
     try {
