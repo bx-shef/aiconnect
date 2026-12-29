@@ -68,7 +68,7 @@ it('shows the published agreement version and sends exactly the version accepted
     await expect(changeProductLicense(kv, 'one', 42, { action: 'activate', key: 'test', accepted: true })).rejects.toMatchObject({ status: 400 })
     send.mockResolvedValueOnce(Response.json({ ok: false }, { status: 409 }))
     await expect(changeProductLicense(kv, 'one', 42, { action: 'activate', key: 'test', accepted: true, agreementVersion: '2026-12-22' })).rejects.toBeDefined()
-    expect(JSON.parse(String(send.mock.calls.at(-1)?.[1]?.body)).eula).toEqual({ accepted: true, by: 'id 42', version: '2026-12-22' })
+    expect(JSON.parse(String(send.mock.calls.at(-1)?.[1]?.body))).toMatchObject({ version: '1.0.1', eula: { accepted: true, by: 'id 42', version: '2026-12-22' } })
   } finally {
     vi.unstubAllGlobals()
   }
