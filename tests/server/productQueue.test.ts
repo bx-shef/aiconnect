@@ -723,7 +723,8 @@ describe('durable product queue', () => {
     { mode: 'strict truncated', expected: '', calls: 1 },
     { mode: 'strict conflict', expected: '', calls: 1 },
     { mode: 'strict false object list', expected: '', calls: 1 },
-    { mode: 'strict paid refusal', expected: '', calls: 1 }
+    { mode: 'strict paid refusal', expected: '', calls: 1 },
+    { mode: 'strict invalid content', expected: '', calls: 1 }
   ])('uses strict emotion JSON contract and preserves ASR: $mode', async ({ mode, expected, calls }) => {
     const asr = 'https://asr.example.test/v1'
     const text = 'https://schema.example.test/v1'
@@ -752,6 +753,9 @@ describe('durable product queue', () => {
         }
         if (mode === 'strict paid refusal') {
           return Response.json({ usage: { total_tokens: 12 }, error: { code: 'unsupported_response_format' } }, { status: 400 })
+        }
+        if (mode === 'strict invalid content') {
+          return Response.json({ error: { message: 'Invalid content: response_format.type is not supported' } }, { status: 400 })
         }
         const content = mode === 'strict conflict'
           ? '{"emotions":["радость","спокойствие"]}'

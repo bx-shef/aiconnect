@@ -29,6 +29,8 @@ function rejectedSchema(body: unknown): boolean {
   const code = typeof error.code === 'string' ? error.code : ''
   const param = typeof error.param === 'string' ? error.param : ''
   const message = [error.message, value.error, value.detail].find((item): item is string => typeof item === 'string') ?? ''
+  // Content validation errors can quote unsupported-format messages.
+  if (/^invalid content\b/i.test(message.trimStart())) return false
   if (code === 'unsupported_response_format' || code === 'unsupported_json_schema') return true
   if (['unsupported_value', 'unsupported_parameter', 'not_supported'].includes(code)
     && /^response_format(?:\.|$)/i.test(param)) return true
