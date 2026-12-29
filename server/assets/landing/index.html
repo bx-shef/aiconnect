@@ -95,7 +95,7 @@
           "name": "Подойдёт ли коробочный Битрикс24?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Для коробочного Битрикс24 есть shef.toolsai. AI Connect предназначен для облачного Битрикс24."
+            "text": "Да, AI Connect можно установить через Маркет в коробочном Битрикс24, если он подключён. Для коробки мы рекомендуем Tools AI — модуль с более гибкими настройками и расширенными возможностями работы с AI."
           }
         },
         {
@@ -103,7 +103,7 @@
           "name": "Нужен ли собственный AI-сервер?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Можно использовать облачный AI-сервис по своему API-ключу. Для своего OpenAI-совместимого сервиса нужен доступный HTTPS-адрес, предварительно согласованный с разработчиком AI Connect."
+            "text": "Нет. Вы можете подключить DeepSeek или модели GPT от OpenAI, которые используются в ChatGPT. Если у вас есть собственный AI-сервер, он должен предоставлять совместимый с OpenAI API (Chat Completions для текста) и быть доступен по HTTPS. Адрес API должен быть разрешён в серверной конфигурации AI Connect."
           }
         },
         {
@@ -111,28 +111,20 @@
           "name": "Можно ли подключить несколько моделей?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Да, в настройках предусмотрено несколько подключений и моделей. Для подтверждённых сценариев можно выбрать отдельное назначение."
+            "text": "Да. Для разных функций Битрикс24 можно выбрать подходящую AI-модель. Например, DeepSeek Flash — для повседневной работы с текстом, DeepSeek V4 Pro — для анализа разговоров в CRM или создания сайтов, Whisper — для распознавания речи."
           }
         },
         {
           "@type": "Question",
           "name": "Поддерживается ли генерация изображений?",
-          "acceptedAnswer": {"@type": "Answer", "text": "AI Connect не поддерживает генерацию изображений. Для неё используются штатные модели Битрикс24."}
+          "acceptedAnswer": {"@type": "Answer", "text": "AI Connect не поддерживает генерацию изображений. Для генерации изображений вы можете использовать штатные модели Битрикс24."}
         },
         {
           "@type": "Question",
           "name": "Будет ли работать агент Коворк?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Облачный Агент Коворк/Код использует отдельный маршрут. Подключение собственной модели к этому агенту через AI Connect не подтверждено."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Сколько стоит AI Connect?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "400 BYN в год за один портал. Бесплатный тест — 15 дней. Использование модели оплачивается отдельно по условиям выбранного AI-провайдера."
+            "text": "Нет. Агент Коворк — собственный продукт Битрикс24. В облаке мы не планируем воспроизводить его функциональность. Для коробочного Битрикс24 в Tools AI реализован собственный работающий AI-агент."
           }
         }
       ]
@@ -824,7 +816,7 @@ p {
 <main id="main">
 <section class="hero" id="top">
 <div class="container"><div class="hero-layout"><div><span class="eyebrow">Приложение для облачного Битрикс24</span>
-<nav class="portal-switch" aria-label="Версия Битрикс24"><a href="./" aria-current="page">Облако</a><a href="https://cowork.bx-shef.by/toolsai">Коробка</a></nav>
+<nav class="portal-switch" aria-label="Версия Битрикс24"><a href="./" aria-current="page">Облако</a><a href="https://toolsai.bx-shef.by/">Коробка</a></nav>
 <h1><span class="accent">AI Connect</span> — ваш AI в BitrixGPT</h1><p class="lead">Выбирайте свою AI-модель для привычных инструментов Битрикс24. Подключите DeepSeek, OpenAI или совместимый AI-сервис по вашему API-ключу.</p><div class="actions"><a href="#start" class="button">Тест 15 дней</a><a href="#features" class="button secondary">Что делает приложение</a></div><p class="note">400&nbsp;<i class="nbrb-icon">BYN</i> в год за портал · бесплатный тест 15 дней по заявке</p></div><div class="hero-visual" aria-label="Схема прохождения запроса через AI Connect"><div class="visual-title">Как проходит AI-запрос</div><div class="flow"><div class="flowbox"><span class="flowicon" aria-hidden="true">✦</span><div><strong>Облачный Битрикс24</strong><small>Сотрудник запускает инструмент BitrixGPT</small></div></div><div class="arrow" aria-hidden="true">↓</div><div class="flowbox connect"><span class="flowicon" aria-hidden="true"><img src="brand/cornflower-white-96.png" alt="" width="28" height="28"></span><div><strong>AI Connect</strong><small>Выбирает настроенную модель для запроса</small></div></div><div class="arrow" aria-hidden="true">↓</div><div class="flowbox"><span class="flowicon" aria-hidden="true">◎</span><div><strong>Ваш AI-сервис</strong><small>Обрабатывает запрос по вашему ключу</small><div class="models"><span class="chip">DeepSeek</span><span class="chip">OpenAI</span><span class="chip">Свой API</span></div></div></div></div><div class="demo-result">↳ Результат возвращается в инструмент BitrixGPT</div></div></div><div class="compat"><strong>Модели в Битрикс24</strong><span>BitrixGPT</span><span>DeepSeek</span><span>OpenAI</span></div></div></section>
 <section id="features" class="section">
 <div class="container"><h2>Где BitrixGPT использует вашу модель</h2><p class="sub">Приложение подключает выбранную администратором модель к штатным AI-инструментам облачного портала. Сотрудники получают результат в знакомых интерфейсах.</p><div class="grid"><article class="card">
@@ -868,25 +860,23 @@ p {
       <a class="button" href="#start">Тестировать</a>
     </article>
   </div>
-  <p class="note price-note">Использование модели оплачивается отдельно по условиям вашего AI-провайдера. Для работы нужна доступная функция BitrixGPT и ключ выбранного AI-сервиса. Итоговая сумма и налоги указаны в счёте. Доступность отдельных сценариев уточняется при подключении.</p>
+  <p class="note price-note">Использование модели оплачивается отдельно по условиям вашего AI-провайдера. Итоговая сумма и налоги указаны в счёте.</p>
   <p class="note"><a href="https://license.bx-shef.by/offer/shef.aiconnect">Публичная оферта</a> · <a href="https://license.bx-shef.by/eula/shef.aiconnect" target="_blank" rel="noopener">Пользовательское соглашение</a></p>
 </div></section>
 <section id="faq" class="section">
 <div class="container"><h2 style="text-align:center">Частые вопросы</h2><div class="faq"><details>
-<summary>Подойдёт ли коробочный Битрикс24?</summary><p>Для коробочного Битрикс24 есть <a href="https://cowork.bx-shef.by/toolsai">shef.toolsai</a>. AI Connect предназначен для облачного Битрикс24.</p></details>
+<summary>Подойдёт ли коробочный Битрикс24?</summary><p>Да, AI Connect можно установить через Маркет в коробочном Битрикс24, если он подключён. Для коробки мы рекомендуем <a href="https://toolsai.bx-shef.by/">Tools AI</a> — модуль с более гибкими настройками и расширенными возможностями работы с AI.</p></details>
 <details>
-<summary>Нужен ли собственный AI-сервер?</summary><p>Можно использовать облачный AI-сервис по своему API-ключу. Для своего OpenAI-совместимого сервиса нужен доступный HTTPS-адрес, предварительно согласованный с разработчиком AI Connect.</p></details>
+<summary>Нужен ли собственный AI-сервер?</summary><p>Нет. Вы можете подключить DeepSeek или модели GPT от OpenAI, которые используются в ChatGPT. Если у вас есть собственный AI-сервер, он должен предоставлять <a href="https://developers.openai.com/api/reference/resources/chat">совместимый с OpenAI API (Chat Completions для текста)</a> и быть доступен по HTTPS. Адрес API должен быть разрешён в серверной конфигурации AI Connect.</p></details>
 <details>
-<summary>Можно ли подключить несколько моделей?</summary><p>Да, в настройках предусмотрено несколько подключений и моделей. Для подтверждённых сценариев можно выбрать отдельное назначение.</p></details>
+<summary>Можно ли подключить несколько моделей?</summary><p>Да. Для разных функций Битрикс24 можно выбрать подходящую AI-модель. Например, DeepSeek Flash — для повседневной работы с текстом, DeepSeek V4 Pro — для анализа разговоров в CRM или создания сайтов, Whisper — для распознавания речи.</p></details>
 <details>
-<summary>Поддерживается ли генерация изображений?</summary><p>AI Connect не поддерживает генерацию изображений. Для неё используются штатные модели Битрикс24.</p></details><details><summary>Будет ли работать агент Коворк?</summary><p>Облачный Агент Коворк/Код использует отдельный маршрут. Подключение собственной модели к этому агенту через AI Connect не подтверждено.</p></details>
-<details>
-<summary>Сколько стоит AI Connect?</summary><p>400 BYN в год за один портал. Бесплатный тест — 15 дней. Использование модели оплачивается отдельно по условиям выбранного AI-провайдера.</p></details>
+<summary>Поддерживается ли генерация изображений?</summary><p>AI Connect не поддерживает генерацию изображений. Для генерации изображений вы можете использовать штатные модели Битрикс24.</p></details><details><summary>Будет ли работать агент Коворк?</summary><p>Нет. Агент Коворк — собственный продукт Битрикс24. В облаке мы не планируем воспроизводить его функциональность. Для коробочного Битрикс24 в <a href="https://toolsai.bx-shef.by/">Tools AI</a> реализован собственный работающий AI-агент.</p></details>
 </div></div></section>
 <section class="section" id="start">
-<div class="container final"><div><h2>Подключите свою модель к Битрикс24</h2><p class="sub">Расскажите, каким AI-сервисом вы пользуетесь и какие задачи хотите решать. Поможем определить, подходит ли AI Connect для вашего портала.</p><p class="note">На консультации уточним адрес портала и нужные AI-сценарии.</p></div><div class="contact" id="b24form-slot" data-product="shef.aiconnect" data-type="trial">
+<div class="container final"><div><h2>Подключите свою модель к Битрикс24</h2><p class="sub">Оставьте заявку на 15 дней бесплатного тестирования AI Connect на своём портале Битрикс24.</p></div><div class="contact" id="b24form-slot" data-product="shef.aiconnect" data-type="trial">
   <h3>Заявка на тест</h3>
-  <p>Оставьте контакты. Мы свяжемся с вами и обсудим бесплатный тест на вашем портале.</p>
+  <p>Укажите имя, телефон и электронную почту. Мы свяжемся с вами для подключения.</p>
   <iframe id="b24form" title="Форма заявки на тест AI Connect" loading="lazy" src="b24-form.html?product=shef.aiconnect&amp;type=trial"></iframe>
   <p class="note">Форма не загрузилась? Напишите на <a href="mailto:offer@bx-shef.by?subject=AI%20Connect">offer@bx-shef.by</a> или позвоните <a href="tel:+375297360126">+375 29 736-01-26</a>.</p>
 </div></div></section>
@@ -903,5 +893,5 @@ p {
 })();
 </script>
 <footer class="footer">
-<div class="container"><div class="footer-grid"><div><h3>Разработчик</h3><p>ООО «БэИксШефБай»<br>УНП 194058497<br>220045, г. Минск, пр-т Дзержинского, 127-488</p></div><div><h3>Контакты</h3><p><a href="mailto:offer@bx-shef.by">offer@bx-shef.by</a><br><a href="tel:+375297360126">+375 29 736-01-26</a></p><p><a href="https://offer.bx-shef.by/legal/">Реквизиты</a> · <a href="https://license.bx-shef.by/privacy">Политика конфиденциальности</a> · <a href="https://license.bx-shef.by/cookies">Политика cookie</a> · <a href="#" data-cookie-settings>Настроить cookie</a></p><p><a href="https://offer.bx-shef.by/" target="_blank" rel="noopener">offer.bx-shef.by</a> — все решения разработчика</p></div><div><h3>Другие решения</h3><p><a href="https://cowork.bx-shef.by/">Каталог решений</a><br><a href="https://cowork.bx-shef.by/toolsai">shef.toolsai — для коробки</a><br><a href="https://bank-import.bx-shef.by/" target="_blank" rel="noopener">shef.bankimport</a><br><a href="ai-connect.md">Markdown-версия</a> · <a href="llms.txt">llms.txt</a></p><p><a href="https://license.bx-shef.by/offer/shef.aiconnect">Публичная оферта</a> · <a href="https://license.bx-shef.by/eula/shef.aiconnect" target="_blank" rel="noopener">Пользовательское соглашение</a></p></div></div><p class="legal">ООО «БэИксШефБай» — партнёр «Битрикс24». AI Connect — разработка партнёра. «Битрикс24» и «1С-Битрикс» — товарные знаки их правообладателя. © 2026 ООО «БэИксШефБай»</p></div></footer>
+<div class="container"><div class="footer-grid"><div><h3>Разработчик</h3><p>ООО «БэИксШефБай»<br>УНП 194058497<br>220045, г. Минск, пр-т Дзержинского, 127-488</p></div><div><h3>Контакты</h3><p><a href="mailto:offer@bx-shef.by">offer@bx-shef.by</a><br><a href="tel:+375297360126">+375 29 736-01-26</a></p><p><a href="https://offer.bx-shef.by/legal/">Реквизиты</a> · <a href="https://license.bx-shef.by/privacy">Политика конфиденциальности</a> · <a href="https://license.bx-shef.by/cookies">Политика cookie</a> · <a href="#" data-cookie-settings>Настроить cookie</a></p><p><a href="https://offer.bx-shef.by/" target="_blank" rel="noopener">offer.bx-shef.by</a> — все решения разработчика</p></div><div><h3>Другие решения</h3><p><a href="https://cowork.bx-shef.by/">Каталог решений</a><br><a href="https://toolsai.bx-shef.by/">shef.toolsai — для коробки</a><br><a href="https://bank-import.bx-shef.by/" target="_blank" rel="noopener">shef.bankimport</a><br><a href="ai-connect.md">Markdown-версия</a> · <a href="llms.txt">llms.txt</a></p><p><a href="https://license.bx-shef.by/offer/shef.aiconnect">Публичная оферта</a> · <a href="https://license.bx-shef.by/eula/shef.aiconnect" target="_blank" rel="noopener">Пользовательское соглашение</a></p></div></div><p class="legal">ООО «БэИксШефБай» — партнёр «Битрикс24». AI Connect — разработка партнёра. «Битрикс24» и «1С-Битрикс» — товарные знаки их правообладателя. © 2026 ООО «БэИксШефБай»</p></div></footer>
 </body></html>
