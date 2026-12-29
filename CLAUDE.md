@@ -33,7 +33,7 @@ pnpm build            # сборка сервера .output/server/index.mjs
 | `app/config/b24.ts` | права (`ai_admin`, `user_brief`), события, настройки SDK (без автоповторов записи) — одно место |
 | `server/api/` | тонкие обёртки: `b24/events` (установка/удаление), `health` (флаги настроек и коммит сборки) |
 | `server/middleware/` | `securityHeaders` (CSP для фрейма), `requestLimits` (размер тела) |
-| `server/utils/` | `frameAuth` (кто пришёл), `requestContext` (обвязка обработчиков, IP), `b24Host` (SSRF-гард, CSP, серверы авторизации), `b24Client` (REST через B24OAuth), `spy` + `spyJournal` + `spyMask` (шпион протокола, его полный журнал, что скрываем), `keyLock` (очередь записи по ключу), `b24Events` (разбор события) + `b24EventsHandler` (решение по событию), `verifyInstallMember` (сверка member_id и домена), `tokenStore` + `secretCrypto` (токены установки), `requestLimits` + `rateLimit` (пределы, лимиты, IP за прокси), `buildInfo` (коммит сборки для health) |
+| `server/utils/` | `frameAuth` (кто пришёл), `requestContext` (обвязка обработчиков, IP), `b24Host` (SSRF-гард, CSP, серверы авторизации), `b24Client` (REST через B24OAuth), `productQueue` / `productLicense` / `productTrace` (очередь, лицензия, запись запросов), исторические `spyJournal` / `spyMask`, `keyLock` (очередь записи по ключу), `b24Events` (разбор события) + `b24EventsHandler` (решение по событию), `verifyInstallMember` (сверка member_id и домена), `tokenStore` + `secretCrypto` (токены установки), `requestLimits` + `rateLimit` (пределы, лимиты, IP за прокси), `buildInfo` (коммит сборки для health) |
 | `server/utils/privacy/` | скрытие личных данных перед отправкой текста модели и возврат значений в ответ (`Shield`, `mask`, `unmaskAnswer`, `StreamUnmasker`; люди — склоняемые метки «Пользователь-N»/«Пользовательница-N», `person.ts`): порт правил `shef.toolsai` 1.101.0 (bx-shef/toolsai#823), единые эталоны `tests/fixtures/privacy-vectors.json` (версия 6, копия из bx-shef/toolsai, хеш сверяет тест); к модели пока не подключено — модели нет — `docs/PRIVACY.md` |
 | `tests/` | юнит-тесты (vitest, node); `tests/server/` — серверные модули; `repoGuards` — гарды репо; `makefileProd` — цели `make` |
 | `docker-compose.prod.yml`, `Makefile` | выкат: `main` → GHCR → Watchtower → nginx-proxy, `aiconnect.bx-shef.by`; проверка сервера — `make doctor` — `docs/DEPLOY.md` |
@@ -56,7 +56,7 @@ pnpm build            # сборка сервера .output/server/index.mjs
   в чистом модуле с внедряемыми зависимостями (`b24EventsHandler`); на клиенте — так же
   (`app/utils/install`, `serverHealth`, `profile`).
 - **Секреты — только окружением** (`.env.example`). Токены, промпты и ответы моделей в журнал
-  сервера не пишем; тексты запросов — только в журнал шпиона на тестовых порталах (`spyJournal`).
+  сервера не пишем; временная запись запросов администратора маскируется и шифруется (`productTrace`).
 - **Язык** — по таблице `docs/AGENT_RULES.md` §0: код и коммиты — по-английски; комментарии, JSDoc
   и тесты — на языке файла, в новых файлах — по-английски, существующее не переводим; документация,
   навыки, PR, issues и отчёты — по-русски.
